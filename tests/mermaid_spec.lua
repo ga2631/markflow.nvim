@@ -60,7 +60,7 @@ describe("providers (mermaid + extensible math)", function()
 
     local tmp_cache = vim.fn.tempname() .. "_mf_queue_test"
     config.setup({
-      graphics = { enabled = true, cache_dir = tmp_cache, max_concurrent_jobs = 1 },
+      graphics = { enabled = true, inline = true, cache_dir = tmp_cache, max_concurrent_jobs = 1 },
       providers = { mock_fast = { enabled = true } },
     })
 

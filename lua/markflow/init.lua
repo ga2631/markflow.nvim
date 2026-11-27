@@ -48,6 +48,7 @@ function M.setup(user_opts)
     group = group,
     callback = function()
       graphics.clear_all()
+      require("markflow.graphics.float").close()
     end,
   })
 

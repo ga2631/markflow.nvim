@@ -110,6 +110,7 @@ M.defaults = {
 
   graphics = {
     enabled = true,
+    inline = false, -- use floating window preview (:MarkFlowPreview / <leader>mp) by default
     protocol = "kitty", -- "kitty" (native Ghostty/Kitty Unicode Placeholders U=1)
     max_width_ratio = 0.96, -- fraction of window width
     max_height_ratio = 0.88, -- fraction of window height (fit entire diagram in view)

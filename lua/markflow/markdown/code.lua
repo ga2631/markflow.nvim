@@ -71,6 +71,7 @@ function M.render(bufnr, ns, lines, blocks, code_rows, cursor_row, opts, win_wid
   -- 1. Fenced code blocks
   local replace_mermaid = opts.graphics
     and opts.graphics.enabled
+    and opts.graphics.inline
     and opts.providers
     and opts.providers.mermaid
     and opts.providers.mermaid.enabled
@@ -93,7 +94,10 @@ function M.render(bufnr, ns, lines, blocks, code_rows, cursor_row, opts, win_wid
 
         if not is_cursor then
           if row == block.start_row then
-            local label = block.lang ~= "" and (lang_pad .. block.lang .. " ") or ""
+            local hint = (block.lang:lower() == "mermaid" and opts.graphics and opts.graphics.enabled and not opts.graphics.inline)
+                and " · <leader>mp preview"
+              or ""
+            local label = block.lang ~= "" and (lang_pad .. block.lang .. hint .. " ") or ""
             local border_len = math.max(0, width - vim.fn.strdisplaywidth(label))
             local virt = {}
             if label ~= "" then

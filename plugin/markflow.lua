@@ -23,6 +23,10 @@ cmd("MarkFlowRefresh", function()
   require("markflow").refresh()
 end, { desc = "Force refresh MarkFlow rendering and diagrams" })
 
+cmd("MarkFlowPreview", function()
+  require("markflow.graphics.float").toggle()
+end, { desc = "Preview Mermaid/diagram in a floating window" })
+
 cmd("MarkFlowToc", function()
   require("markflow.toc.sidebar").toggle()
 end, { desc = "Toggle MarkFlow Table of Contents sidebar" })

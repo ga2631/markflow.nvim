@@ -260,7 +260,7 @@ end
 ---@param cursor_row integer
 function M.render_buffer(bufnr, win, providers, lines, cursor_row)
   local gcfg = config.get().graphics
-  if not gcfg or not gcfg.enabled then
+  if not gcfg or not gcfg.enabled or not gcfg.inline then
     M.clear_buffer(bufnr)
     return
   end
