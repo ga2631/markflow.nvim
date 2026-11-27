@@ -179,4 +179,26 @@ flowchart TD
     assert_true(joined:find("Continue Main", 1, true) ~= nil and joined:find("Return 400", 1, true) ~= nil)
     assert_true(joined:find("Done", 1, true) ~= nil)
   end)
+
+  it("renders multi-branch DiffState{...} decision node without dropping or duplicating side targets", function()
+    local src = [[
+flowchart TD
+    A["Load"] --> DiffState{Diff State?}
+    DiffState -->|changed| C["Apply Update"]
+    DiffState -->|new| D["Insert Record"]
+    DiffState -->|unchanged| E["Skip"]
+    C --> F["Finish"]
+    D --> F
+]]
+    local out = unicode.render(src, 120)
+    local joined = table.concat(out, "\n")
+    assert_true(joined:find("Diff State?", 1, true) ~= nil)
+    assert_true(joined:find("Apply Update", 1, true) ~= nil)
+    assert_true(joined:find("Insert Record", 1, true) ~= nil)
+    assert_true(joined:find("Skip", 1, true) ~= nil)
+    assert_true(joined:find("Finish", 1, true) ~= nil)
+    -- Insert Record must appear only once (not duplicated onto main spine)
+    local _, count = joined:gsub("Insert Record", "")
+    assert_eq(count, 1)
+  end)
 end)

@@ -134,6 +134,8 @@ local function side_by_side(left_lines, right_lines, gap)
 end
 
 ---Parse a single node token like `ID["Text"]`, `ID(Text)`, `ID{Text}`, or bare `ID`.
+---Determines shape by the first opening delimiter right after `ID` so nested brackets inside
+---labels (e.g. `DiffState{Check [v1]}`) never misclassify the node shape.
 ---@param token string
 ---@return string|nil id, string[]|nil label_lines, string|nil shape
 local function parse_node_token(token)
@@ -141,30 +143,31 @@ local function parse_node_token(token)
   if s == "" then
     return nil, nil, nil
   end
-  -- ID["..."] or ID[...]
-  local id, inner = s:match("^([%w_%-]+)%s*%[(.*)%]$")
-  if id then
-    return id, clean_label(inner), "box"
-  end
-  -- ID(["..."]) or ID((...)) or ID(...)
-  id, inner = s:match("^([%w_%-]+)%s*%(%[(.*)%]%)$")
-  if id then
-    return id, clean_label(inner), "box"
-  end
-  id, inner = s:match("^([%w_%-]+)%s*%((.*)%)$")
-  if id then
-    return id, clean_label(inner), "box"
-  end
-  -- ID{{...}} or ID{...} -> decision / diamond shape
-  id, inner = s:match("^([%w_%-]+)%s*%{(.*)%}$")
-  if id then
-    inner = inner:gsub("^%{(.*)%}$", "%1")
-    return id, clean_label(inner), "decision"
+  local id, delim, rest = s:match("^([%w_%-]+)%s*([%[%(%{])(.*)$")
+  if id and delim then
+    if delim == "{" then
+      local inner = rest:match("^(.*)%}$")
+      if inner then
+        inner = inner:gsub("^%{(.*)%}$", "%1")
+        return id, clean_label(inner), "decision"
+      end
+    elseif delim == "[" then
+      local inner = rest:match("^(.*)%]$")
+      if inner then
+        inner = inner:gsub("^%[(.*)%]$", "%1")
+        return id, clean_label(inner), "box"
+      end
+    elseif delim == "(" then
+      local inner = rest:match("^%[(.*)%]%)$") or rest:match("^%((.*)%)%)$") or rest:match("^(.*)%)$")
+      if inner then
+        return id, clean_label(inner), "box"
+      end
+    end
   end
   -- Bare ID
-  id = s:match("^([%w_%-]+)$")
-  if id then
-    return id, nil, nil
+  local bare = s:match("^([%w_%-]+)$")
+  if bare then
+    return bare, nil, nil
   end
   return nil, nil, nil
 end
@@ -463,46 +466,86 @@ local function render_flowchart(raw_lines, max_width)
         local main_box = drawer(nodes[id].lines, main_w - 4)
 
         if #side_edges > 0 then
-          -- Attach the primary side branch cleanly to the right of the decision box,
-          -- keeping the main operational flow straight down the left spine!
-          local se = side_edges[1]
-          local target_id = se.to
-          local dash = (se.style == "dashed") and "┄" or "─"
-          local lbl_text = (se.label and se.label ~= "") and table.concat(clean_label(se.label), " ") or ""
-          local connector
-          if lbl_text ~= "" then
-            connector = dash .. dash .. " " .. lbl_text .. " " .. dash .. dash .. "▶ "
-          else
-            connector = string.rep(dash, 5) .. "▶ "
-          end
-          local conn_w = disp_w(connector)
+          -- Render ALL side branches cleanly to the right of the decision box,
+          -- keeping the main operational spine straight down on the left!
+          local side_rows = {} -- list of { connector = string, box = string[], conn_w = integer }
+          for _, se in ipairs(side_edges) do
+            local target_id = se.to
+            local dash = (se.style == "dashed") and "┄" or "─"
+            local lbl_text = (se.label and se.label ~= "") and table.concat(clean_label(se.label), " ") or ""
+            local connector
+            if lbl_text ~= "" then
+              connector = dash .. dash .. " " .. lbl_text .. " " .. dash .. dash .. "▶ "
+            else
+              connector = string.rep(dash, 5) .. "▶ "
+            end
 
-          local side_box
-          if in_col[target_id] and not rendered[target_id] and count_outgoing(target_id) == 0 then
-            -- Render leaf/terminal side branch as its own separate box to the right
-            rendered[target_id] = true
-            local s_drawer = (nodes[target_id].shape == "decision") and draw_decision_box or draw_box
-            side_box = s_drawer(nodes[target_id].lines, 14)
-          else
-            -- Non-leaf / loop-back / cross-subgraph target: show compact target reference box
-            local ref_prefix = rendered[target_id] and "↺ " or "↗ "
-            local ref_title = (nodes[target_id] and nodes[target_id].lines and nodes[target_id].lines[1]) or target_id
-            side_box = draw_box({ ref_prefix .. ref_title }, 14)
+            local side_box
+            local target_outs = all_outgoing(target_id)
+            local is_single_merge_or_leaf = (#target_outs == 0)
+              or (#target_outs == 1 and target_outs[1].to ~= id)
+            if in_col[target_id] and not rendered[target_id] and is_single_merge_or_leaf then
+              rendered[target_id] = true
+              local s_drawer = (nodes[target_id].shape == "decision") and draw_decision_box or draw_box
+              side_box = s_drawer(nodes[target_id].lines, 14)
+            else
+              local ref_prefix = rendered[target_id] and "↺ " or "↗ "
+              local ref_title = (nodes[target_id] and nodes[target_id].lines and nodes[target_id].lines[1]) or target_id
+              side_box = draw_box({ ref_prefix .. ref_title }, 14)
+            end
+            table.insert(side_rows, { connector = connector, box = side_box, conn_w = disp_w(connector) })
           end
 
-          -- Vertically align main_box and side_box around their middle row
+          -- First side branch aligns with the decision box middle row
+          local first_sr = side_rows[1]
           local main_mid = math.ceil(#main_box / 2)
-          local side_mid = math.ceil(#side_box / 2)
+          local side_mid = math.ceil(#first_sr.box / 2)
           local top_shift_main = math.max(0, side_mid - main_mid)
           local top_shift_side = math.max(0, main_mid - side_mid)
-          local block_h = math.max(#main_box + top_shift_main, #side_box + top_shift_side)
+          local block_h = math.max(#main_box + top_shift_main, #first_sr.box + top_shift_side)
           local join_row = math.max(main_mid, side_mid)
 
+          local has_more_sides = #side_rows > 1
           for r = 1, block_h do
             local ml = main_box[r - top_shift_main] or ""
-            local sl = side_box[r - top_shift_side] or ""
-            local mid_str = (r == join_row) and connector or string.rep(" ", conn_w)
+            local sl = first_sr.box[r - top_shift_side] or ""
+            local mid_str
+            if r == join_row then
+              mid_str = first_sr.connector
+            elseif has_more_sides and r > join_row then
+              mid_str = "│" .. string.rep(" ", math.max(0, first_sr.conn_w - 1))
+            else
+              mid_str = string.rep(" ", first_sr.conn_w)
+            end
             push_line(pad_right(ml, main_w) .. mid_str .. sl, false)
+          end
+
+          -- Render any additional side branches (3-way / N-way decision nodes like DiffState{...})
+          local has_main_next = main_edge and in_col[main_edge.to] and not rendered[main_edge.to]
+          local main_stem_col = math.floor((main_w - 1) / 2) + 1
+          local main_stem_pad = has_main_next
+              and (string.rep(" ", math.max(0, main_stem_col - 1)) .. "│" .. string.rep(" ", math.max(0, main_w - main_stem_col)))
+            or string.rep(" ", main_w)
+
+          for si = 2, #side_rows do
+            local sr = side_rows[si]
+            local is_last = (si == #side_rows)
+            local smid = math.ceil(#sr.box / 2)
+            local branch_char = is_last and "╰" or "├"
+            local dash_bytes = sr.connector:sub(1, 3) == "┄" and #"┄" or #"─"
+            local sub_conn = branch_char .. sr.connector:sub(dash_bytes + 1)
+            local sub_cw = disp_w(sub_conn)
+            for r = 1, #sr.box do
+              local mid_str
+              if r == smid then
+                mid_str = sub_conn
+              elseif (not is_last) or r < smid then
+                mid_str = "│" .. string.rep(" ", math.max(0, sub_cw - 1))
+              else
+                mid_str = string.rep(" ", sub_cw)
+              end
+              push_line(main_stem_pad .. mid_str .. sr.box[r], false)
+            end
           end
         else
           for _, bl in ipairs(main_box) do
