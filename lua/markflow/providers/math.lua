@@ -88,9 +88,11 @@ end
 ---@param opts table
 ---@return string
 function M.fingerprint(opts)
+  local display = opts.display ~= false
   return table.concat({
+    display and "block" or "inline",
     tostring(opts.color or "#E6EDF3"),
-    tostring(opts.font_px or 26),
+    tostring(opts.font_px or (display and 26 or 22)),
     tostring(opts.scale or 2.2),
   }, ";")
 end
@@ -136,6 +138,7 @@ function M.render_mem_async(source, opts, cb)
     end
   end
 
+  local display = opts.display ~= false
   vim.system(
     { "node", M.script_path() },
     {
@@ -143,8 +146,9 @@ function M.render_mem_async(source, opts, cb)
       text = true,
       env = {
         MARKFLOW_MATH_DIR = M.local_install_dir(),
+        MARKFLOW_MATH_DISPLAY = display and "1" or "0",
         MARKFLOW_MATH_COLOR = opts.color or "#E6EDF3",
-        MARKFLOW_MATH_FONT_PX = tostring(opts.font_px or 26),
+        MARKFLOW_MATH_FONT_PX = tostring(opts.font_px or (display and 26 or 22)),
         MARKFLOW_MATH_SCALE = tostring(opts.scale or 2.2),
       },
     },

@@ -20,9 +20,10 @@ const { AllPackages } = req("mathjax-full/js/input/tex/AllPackages.js");
 const { Resvg } = req("@resvg/resvg-js");
 
 const color = process.env.MARKFLOW_MATH_COLOR || "#E6EDF3";
-const fontSizePx = Number(process.env.MARKFLOW_MATH_FONT_PX || "26");
+const displayMode = process.env.MARKFLOW_MATH_DISPLAY !== "0";
+const fontSizePx = Number(process.env.MARKFLOW_MATH_FONT_PX || (displayMode ? "26" : "22"));
 const scale = Number(process.env.MARKFLOW_MATH_SCALE || "2.2");
-const pad = Number(process.env.MARKFLOW_MATH_PAD || "10");
+const pad = Number(process.env.MARKFLOW_MATH_PAD || (displayMode ? "10" : "2"));
 
 let input = "";
 process.stdin.setEncoding("utf8");
@@ -45,7 +46,7 @@ process.stdin.on("end", () => {
     const svg = new SVG({ fontCache: "none" });
     const html = mathjax.document("", { InputJax: tex, OutputJax: svg });
 
-    const node = html.convert(latex, { display: true });
+    const node = html.convert(latex, { display: displayMode });
     let svgStr = adaptor.innerHTML(node);
 
     // MathJax outputs width/height in `ex` units; convert to explicit `px` with padding

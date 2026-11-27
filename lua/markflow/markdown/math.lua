@@ -115,13 +115,28 @@ function M.update_cursor(bufnr, cursor_row)
       local cursor_in = cursor_row >= p.start_row and cursor_row <= p.end_row
       local should_show = not cursor_in
       if should_show ~= p.visible then
-        p.extmark_ids = apply_math_extmarks(
-          bufnr,
-          { start_row = p.start_row, end_row = p.end_row },
-          p.virt_lines,
-          should_show,
-          p.extmark_ids
-        )
+        if p.inline_span then
+          clear_extmarks(bufnr, p)
+          if should_show and vim.api.nvim_buf_is_valid(bufnr) then
+            local eid = vim.api.nvim_buf_set_extmark(bufnr, ns_math_gfx, p.start_row, p.inline_span.start_col, {
+              end_col = p.inline_span.end_col,
+              conceal = "",
+              virt_text = p.virt_lines[1],
+              virt_text_pos = "inline",
+              virt_text_hide = false,
+              priority = 138,
+            })
+            p.extmark_ids = { eid }
+          end
+        else
+          p.extmark_ids = apply_math_extmarks(
+            bufnr,
+            { start_row = p.start_row, end_row = p.end_row },
+            p.virt_lines,
+            should_show,
+            p.extmark_ids
+          )
+        end
         p.visible = should_show
       end
     end
@@ -258,6 +273,59 @@ local function place_kitty_math(bufnr, block_key, blk, hash_key, data, win_w, cu
   }
 end
 
+local function place_kitty_inline_math(bufnr, block_key, row, start_col, end_col, hash_key, data, win_w, cursor_in)
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    return
+  end
+  local cell = terminal.cell_size_px()
+  -- Inline formula fits strictly inside 1 terminal row while preserving aspect ratio
+  local aspect = (data.height > 0) and (data.width / data.height) or 4
+  local max_cols = math.max(10, math.min(kitty.MAX_GRID, math.floor(win_w * 0.75)))
+  local cols = math.max(2, math.min(max_cols, math.ceil(aspect * (cell.height / cell.width))))
+  local rows = 1
+
+  math_placements[bufnr] = math_placements[bufnr] or {}
+  local prev = math_placements[bufnr][block_key]
+  if prev and prev.image_id then
+    kitty.delete(prev.image_id)
+  end
+
+  local image_id = kitty.alloc_id()
+  local sent = kitty.transmit_direct(image_id, data.png_b64, cols, rows)
+  if not sent then
+    return
+  end
+
+  local virt_lines = kitty.build_virt_lines(image_id, cols, rows, 0)
+  clear_extmarks(bufnr, prev)
+
+  local visible = not cursor_in
+  local ids = {}
+  if visible then
+    local eid = vim.api.nvim_buf_set_extmark(bufnr, ns_math_gfx, row, start_col, {
+      end_col = end_col,
+      conceal = "",
+      virt_text = virt_lines[1],
+      virt_text_pos = "inline",
+      virt_text_hide = false,
+      priority = 138,
+    })
+    ids = { eid }
+  end
+
+  math_placements[bufnr][block_key] = {
+    image_id = image_id,
+    hash = hash_key,
+    extmark_ids = ids,
+    virt_lines = virt_lines,
+    start_row = row,
+    end_row = row,
+    inline_span = { start_col = start_col, end_col = end_col },
+    visible = visible,
+    win_w = win_w,
+  }
+end
+
 ---@param bufnr integer
 ---@param ns integer
 ---@param lines string[]
@@ -276,11 +344,11 @@ function M.render(bufnr, ns, lines, code_rows, cursor_row, opts, win_width)
   local blocks, math_rows = M.scan_blocks(lines, code_rows)
   local use_kitty = (mcfg.inline_kitty ~= false) and terminal.detect().kitty_graphics and math_provider.is_available()
   local win_w = win_width or 100
+  local seen = {}
 
   -- 1. Display math blocks ($$...$$)
   if use_kitty then
     math_placements[bufnr] = math_placements[bufnr] or {}
-    local seen = {}
     for idx, blk in ipairs(blocks) do
       local block_key = "math:" .. tostring(idx)
       seen[block_key] = true
@@ -316,16 +384,6 @@ function M.render(bufnr, ns, lines, code_rows, cursor_row, opts, win_width)
           local cur_in = anti.enabled and cur_r >= (blk.start_row - anti.above) and cur_r <= (blk.end_row + anti.below)
           place_kitty_math(bufnr, block_key, blk, hash_key, data, win_w, cur_in, mcfg)
         end)
-      end
-    end
-
-    for key, p in pairs(math_placements[bufnr]) do
-      if not seen[key] then
-        if p.image_id then
-          kitty.delete(p.image_id)
-        end
-        clear_extmarks(bufnr, p)
-        math_placements[bufnr][key] = nil
       end
     end
   else
@@ -372,41 +430,117 @@ function M.render(bufnr, ns, lines, code_rows, cursor_row, opts, win_width)
     end
   end
 
-  -- 2. Inline math ($...$) outside fenced code blocks and display math blocks
+  -- 2. Inline math ($...$) inside prose lines (outside fenced code blocks and display math blocks)
+  local inline_opts = vim.tbl_extend("force", mcfg, { display = false, color = mcfg.inline_color or "#D2A8FF" })
+  local inline_idx = 0
   for idx, line in ipairs(lines) do
     local row = idx - 1
-    if not code_rows[row] and not math_rows[row] then
+    if not code_rows[row] and not math_rows[row] and line:find("$", 1, true) then
       local is_cursor = anti.enabled and row >= (cursor_row - anti.above) and row <= (cursor_row + anti.below)
-      if not is_cursor and line:find("$", 1, true) then
-        local code_spans = inline_code_ranges(line)
-        local pos = 1
-        while pos <= #line do
-          local s = line:find("%$", pos)
-          if not s then
-            break
-          end
-          local prev_ch = s > 1 and line:sub(s - 1, s - 1) or ""
-          local next_ch = line:sub(s + 1, s + 1)
-          if prev_ch == "\\" or next_ch == "$" or next_ch == "" or next_ch == " " or in_ranges(s, code_spans) then
-            pos = s + 1
-          else
-            local e = nil
-            local search = s + 1
-            while search <= #line do
-              local cand = line:find("%$", search)
-              if not cand then
-                break
-              end
-              local before = line:sub(cand - 1, cand - 1)
-              if before ~= "\\" and before ~= " " and not in_ranges(cand, code_spans) then
-                e = cand
-                break
-              end
-              search = cand + 1
+      local code_spans = inline_code_ranges(line)
+      local pos = 1
+      while pos <= #line do
+        local s = line:find("%$", pos)
+        if not s then
+          break
+        end
+        local prev_ch = s > 1 and line:sub(s - 1, s - 1) or ""
+        local next_ch = line:sub(s + 1, s + 1)
+        if prev_ch == "\\" or next_ch == "$" or next_ch == "" or next_ch == " " or in_ranges(s, code_spans) then
+          pos = s + 1
+        else
+          local e = nil
+          local search = s + 1
+          while search <= #line do
+            local cand = line:find("%$", search)
+            if not cand then
+              break
             end
+            local before = line:sub(cand - 1, cand - 1)
+            if before ~= "\\" and before ~= " " and not in_ranges(cand, code_spans) then
+              e = cand
+              break
+            end
+            search = cand + 1
+          end
 
-            if e and e > s + 1 then
-              local raw = line:sub(s + 1, e - 1)
+          if e and e > s + 1 then
+            local raw = line:sub(s + 1, e - 1)
+            inline_idx = inline_idx + 1
+            if use_kitty then
+              local block_key = "inline:" .. tostring(inline_idx)
+              seen[block_key] = true
+              local hash_key = math_provider.cache_key(raw, inline_opts)
+              local prev = math_placements[bufnr][block_key]
+
+              if
+                prev
+                and prev.hash == hash_key
+                and prev.start_row == row
+                and prev.inline_span
+                and prev.inline_span.start_col == (s - 1)
+                and prev.inline_span.end_col == e
+                and prev.win_w == win_w
+                and prev.image_id
+              then
+                local should_show = not is_cursor
+                if should_show ~= prev.visible then
+                  clear_extmarks(bufnr, prev)
+                  if should_show then
+                    local eid = vim.api.nvim_buf_set_extmark(bufnr, ns_math_gfx, row, s - 1, {
+                      end_col = e,
+                      conceal = "",
+                      virt_text = prev.virt_lines[1],
+                      virt_text_pos = "inline",
+                      virt_text_hide = false,
+                      priority = 138,
+                    })
+                    prev.extmark_ids = { eid }
+                  end
+                  prev.visible = should_show
+                end
+              else
+                -- Show lightweight Unicode in ns_math_gfx until async TeX render replaces it
+                local temp_ids = {}
+                if not is_cursor then
+                  local fallback_u = latex_unicode.render_inline(raw)
+                  if fallback_u ~= "" then
+                    local eid = vim.api.nvim_buf_set_extmark(bufnr, ns_math_gfx, row, s - 1, {
+                      end_col = e,
+                      conceal = "",
+                      virt_text = { { fallback_u, "MarkFlowMathInline" } },
+                      virt_text_pos = "inline",
+                      priority = 122,
+                    })
+                    temp_ids = { eid }
+                  end
+                end
+                clear_extmarks(bufnr, prev)
+                math_placements[bufnr][block_key] = {
+                  image_id = prev and prev.image_id or nil,
+                  hash = hash_key,
+                  extmark_ids = temp_ids,
+                  start_row = row,
+                  end_row = row,
+                  inline_span = { start_col = s - 1, end_col = e },
+                  visible = not is_cursor,
+                  win_w = win_w,
+                }
+                local start_c, end_c = s - 1, e
+                math_provider.render_mem_async(raw, inline_opts, function(ok, data)
+                  if not ok or not data or not vim.api.nvim_buf_is_valid(bufnr) then
+                    return
+                  end
+                  local st = state.buffers[bufnr]
+                  if not state.enabled or (st and not st.enabled) then
+                    return
+                  end
+                  local cur_r = (st and st.last_cursor_row) or cursor_row
+                  local cur_in = anti.enabled and cur_r >= (row - anti.above) and cur_r <= (row + anti.below)
+                  place_kitty_inline_math(bufnr, block_key, row, start_c, end_c, hash_key, data, win_w, cur_in)
+                end)
+              end
+            elseif not is_cursor then
               local rendered = latex_unicode.render_inline(raw)
               if rendered ~= "" then
                 vim.api.nvim_buf_set_extmark(bufnr, ns, row, s - 1, {
@@ -417,12 +551,25 @@ function M.render(bufnr, ns, lines, code_rows, cursor_row, opts, win_width)
                   priority = 122,
                 })
               end
-              pos = e + 1
-            else
-              pos = s + 1
             end
+            pos = e + 1
+          else
+            pos = s + 1
           end
         end
+      end
+    end
+  end
+
+  -- Clean up any stale Kitty math placements (both display & inline)
+  if use_kitty and math_placements[bufnr] then
+    for key, p in pairs(math_placements[bufnr]) do
+      if not seen[key] then
+        if p.image_id then
+          kitty.delete(p.image_id)
+        end
+        clear_extmarks(bufnr, p)
+        math_placements[bufnr][key] = nil
       end
     end
   end
