@@ -16,8 +16,10 @@ local function drain_queue()
     local item = table.remove(job_queue, 1)
     active_jobs = active_jobs + 1
     item.run(function()
-      active_jobs = math.max(0, active_jobs - 1)
-      drain_queue()
+      vim.schedule(function()
+        active_jobs = math.max(0, active_jobs - 1)
+        drain_queue()
+      end)
     end)
   end
 end

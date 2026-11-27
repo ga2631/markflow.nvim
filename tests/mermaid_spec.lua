@@ -46,4 +46,66 @@ describe("providers (mermaid + extensible math)", function()
     assert_true(names["mermaid"])
     assert_true(names["math"])
   end)
+
+  it("drains queued jobs on main loop without fast-event vim.fn errors", function()
+    local uv = vim.uv or vim.loop
+    local config = require("markflow.config")
+    local manager = require("markflow.graphics.manager")
+    local terminal = require("markflow.graphics.terminal")
+
+    local orig_detect = terminal.detect
+    terminal.detect = function()
+      return { name = "ghostty", kitty_graphics = true, tmux = false }
+    end
+
+    local tmp_cache = vim.fn.tempname() .. "_mf_queue_test"
+    config.setup({
+      graphics = { enabled = true, cache_dir = tmp_cache, max_concurrent_jobs = 1 },
+      providers = { mock_fast = { enabled = true } },
+    })
+
+    local completed = 0
+    local callback_err = nil
+    local mock_provider = {
+      name = "mock_fast",
+      detect = function()
+        return {
+          { start_row = 0, end_row = 1, source = "A", display_mode = "block" },
+          { start_row = 2, end_row = 3, source = "B", display_mode = "block" },
+          { start_row = 4, end_row = 5, source = "C", display_mode = "block" },
+        }
+      end,
+      fingerprint = function()
+        return "v1"
+      end,
+      render_async = function(_block, _out_png, _opts, cb)
+        -- Must be safe to call vim.fn.* even when started from queue drain
+        local ok, err = pcall(vim.fn.tempname)
+        if not ok then
+          callback_err = err
+        end
+        local timer = uv.new_timer()
+        timer:start(10, 0, function()
+          timer:stop()
+          timer:close()
+          completed = completed + 1
+          cb(false, "mock done")
+        end)
+      end,
+    }
+
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "1", "2", "3", "4", "5", "6" })
+    manager.render_buffer(buf, 0, { mock_provider }, { "1", "2", "3", "4", "5", "6" }, 0)
+
+    local ok_wait = vim.wait(2000, function()
+      return completed == 3
+    end, 20)
+
+    terminal.detect = orig_detect
+    vim.api.nvim_buf_delete(buf, { force = true })
+
+    assert_true(ok_wait, "all 3 queued jobs should finish")
+    assert_eq(callback_err, nil, "queued job must not hit E5560 fast-event error")
+  end)
 end)
