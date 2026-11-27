@@ -760,14 +760,57 @@ local function render_state_diagram(raw_lines)
   return out
 end
 
+local function wrap_text(str, max_w)
+  max_w = math.max(8, max_w or 28)
+  local s = vim.trim(str or "")
+  if s == "" then
+    return {}
+  end
+  if disp_w(s) <= max_w then
+    return { s }
+  end
+  local out = {}
+  local cur = ""
+  for word in s:gmatch("%S+") do
+    if cur == "" then
+      if disp_w(word) <= max_w then
+        cur = word
+      else
+        -- Split overly long token by display width
+        local piece = ""
+        for _, ch in ipairs(vim.fn.split(word, "\\zs")) do
+          if disp_w(piece .. ch) > max_w and piece ~= "" then
+            table.insert(out, piece)
+            piece = ch
+          else
+            piece = piece .. ch
+          end
+        end
+        cur = piece
+      end
+    elseif disp_w(cur .. " " .. word) <= max_w then
+      cur = cur .. " " .. word
+    else
+      table.insert(out, cur)
+      cur = word
+    end
+  end
+  if cur ~= "" then
+    table.insert(out, cur)
+  end
+  return out
+end
+
 ---Render sequenceDiagram as a full UML Unicode lifeline diagram:
 ---  - Top & bottom participant boxes connected by vertical lifelines (│)
----  - Solid (───▶ / ◀───) & dashed (┄┄┄▶ / ◀┄┄┄) arrows with centered message labels
----  - Self-calls (├───╮ / │ msg / ◀───╯)
----  - Notes (Note over / right of / left of) and block frames (loop / alt / else / opt / end)
+---  - Compact column gaps with centered word-wrapped message labels
+---  - Solid (───▶ / ◀───) & dashed (┄┄┄▶ / ◀┄┄┄) arrows + self-calls
+---  - Distinct double-border Notes (╔══╗ / ║ ✎ ... ║ / ╚══╝) in secondary color
+---  - Dashed white area frames (╭┄ / ┆ / ╰┄) for loop / alt / else / opt / par
 ---@param raw_lines string[]
+---@param max_width? integer
 ---@return string[] lines, table[] spans
-local function render_sequence_diagram(raw_lines)
+local function render_sequence_diagram(raw_lines, max_width)
   local participants = {} -- list of { id, label }
   local p_idx = {} -- id -> 1-indexed
   local events = {} -- { kind = "msg"|"note"|"block_start"|"block_mid"|"block_end", ... }
@@ -866,16 +909,20 @@ local function render_sequence_diagram(raw_lines)
     return draw_frame("sequenceDiagram", raw_lines), {}
   end
 
-  -- 1. Compute box widths & inter-column gaps based on participant labels and message widths
+  -- 1. Compute box widths & compact inter-column gaps (capped so long messages wrap instead of scrolling)
   local n = #participants
   local box_w = {}
   for i, p in ipairs(participants) do
     box_w[i] = math.max(10, disp_w(p.label) + 4)
   end
 
+  local target_w = math.max(60, math.min(max_width or 116, 116))
+  local max_gap = math.min(34, math.max(20, math.floor((target_w - 14) / math.max(1, n - 1))))
+
   local gap = {} -- gap[i] = center-to-center distance between participant i and i+1
   for i = 1, n - 1 do
-    gap[i] = math.max(16, math.ceil(box_w[i] / 2) + math.ceil(box_w[i + 1] / 2) + 4)
+    local min_gap = math.max(18, math.ceil(box_w[i] / 2) + math.ceil(box_w[i + 1] / 2) + 4)
+    gap[i] = min_gap
   end
 
   for _, ev in ipairs(events) do
@@ -883,30 +930,48 @@ local function render_sequence_diagram(raw_lines)
       local fi, ti = p_idx[ev.from], p_idx[ev.to]
       local a, b = math.min(fi, ti), math.max(fi, ti)
       local span = b - a
-      local needed = disp_w(ev.msg) + 6
+      local desired = math.min(disp_w(ev.msg) + 6, span * max_gap)
       local current = 0
       for k = a, b - 1 do
         current = current + gap[k]
       end
-      if needed > current then
-        local extra = math.ceil((needed - current) / span)
+      if desired > current then
+        local extra = math.ceil((desired - current) / span)
         for k = a, b - 1 do
-          gap[k] = gap[k] + extra
+          gap[k] = math.min(max_gap, gap[k] + extra)
         end
       end
     end
   end
 
-  -- Center x-coordinate of each participant lifeline (1-indexed)
+  -- Center x-coordinate of each participant lifeline (leave room on left/right for dashed area walls `┆`)
+  local has_blocks = false
+  for _, ev in ipairs(events) do
+    if ev.kind == "block_start" then
+      has_blocks = true
+      break
+    end
+  end
+  local frame_pad = has_blocks and 3 or 0
+
   local col_x = {}
-  col_x[1] = math.floor(box_w[1] / 2) + 2
+  col_x[1] = math.floor(box_w[1] / 2) + 2 + frame_pad
   for i = 2, n do
     col_x[i] = col_x[i - 1] + gap[i - 1]
   end
 
+  local left_edge = math.max(1, col_x[1] - math.floor(box_w[1] / 2) - frame_pad)
+  local right_edge = col_x[n] + math.ceil(box_w[n] / 2) + frame_pad
+
   -- 2D sparse grid helpers
   local grid = {}
-  local max_x = col_x[n] + math.ceil(box_w[n] / 2) + 2
+  local max_x = right_edge + 2
+  local cell_spans = {} -- { row, x1, x2, hl } (1-indexed inclusive cell columns)
+
+  local function add_cell_span(row, x1, x2, hl)
+    table.insert(cell_spans, { row = row, x1 = x1, x2 = x2, hl = hl })
+  end
+
   local function set_cell(y, x, ch)
     if y < 1 or x < 1 then
       return
@@ -932,13 +997,22 @@ local function render_sequence_diagram(raw_lines)
     end
     return cx
   end
+
+  local block_depth = 0
   local function draw_lifelines(y)
     for i = 1, n do
       if not get_cell(y, col_x[i]) then
         set_cell(y, col_x[i], "│")
       end
     end
+    if block_depth > 0 then
+      set_cell(y, left_edge, "┆")
+      set_cell(y, right_edge, "┆")
+      add_cell_span(y, left_edge, left_edge, "MarkFlowDiagramInnerArrow")
+      add_cell_span(y, right_edge, right_edge, "MarkFlowDiagramInnerArrow")
+    end
   end
+
   local function draw_pbox(top_y, connect_dir)
     for i, p in ipairs(participants) do
       local w = box_w[i]
@@ -968,53 +1042,63 @@ local function render_sequence_diagram(raw_lines)
   draw_lifelines(y)
   y = y + 1
 
-  local label_rows = {} -- row -> true (highlight message labels in white/text)
-  local left_edge = math.max(1, col_x[1] - math.floor(box_w[1] / 2))
-  local right_edge = col_x[n] + math.ceil(box_w[n] / 2)
-
   -- 3. Render sequence events
   for _, ev in ipairs(events) do
     if ev.kind == "msg" then
       local fi, ti = p_idx[ev.from], p_idx[ev.to]
       if fi == ti then
-        -- Self-message loop
+        -- Self-message loop with wrapped text
         local cx = col_x[fi]
-        draw_lifelines(y)
-        draw_lifelines(y + 1)
-        draw_lifelines(y + 2)
         local loop_w = 4
+        local wrapped = wrap_text(ev.msg, 28)
+        if #wrapped == 0 then
+          wrapped = { "" }
+        end
+        draw_lifelines(y)
         set_cell(y, cx, "├")
         for x = cx + 1, cx + loop_w - 1 do
           set_cell(y, x, ev.dashed and "┄" or "─")
         end
         set_cell(y, cx + loop_w, "╮")
-        set_cell(y + 1, cx + loop_w, "│")
-        if ev.msg ~= "" then
-          put_text(y + 1, cx + loop_w + 2, ev.msg)
-          label_rows[y + 1] = { start_x = cx + loop_w + 2, text = ev.msg }
+        y = y + 1
+
+        for _, wl in ipairs(wrapped) do
+          draw_lifelines(y)
+          set_cell(y, cx + loop_w, "│")
+          if wl ~= "" then
+            local end_x = put_text(y, cx + loop_w + 2, wl)
+            add_cell_span(y, cx + loop_w + 2, end_x - 1, "MarkFlowDiagramText")
+          end
+          y = y + 1
         end
-        set_cell(y + 2, cx, "│")
-        set_cell(y + 2, cx + 1, "◀")
+
+        draw_lifelines(y)
+        set_cell(y, cx, "│")
+        set_cell(y, cx + 1, "◀")
         for x = cx + 2, cx + loop_w - 1 do
-          set_cell(y + 2, x, ev.dashed and "┄" or "─")
+          set_cell(y, x, ev.dashed and "┄" or "─")
         end
-        set_cell(y + 2, cx + loop_w, "╯")
-        y = y + 3
+        set_cell(y, cx + loop_w, "╯")
+        y = y + 1
         draw_lifelines(y)
         y = y + 1
       else
         local x1, x2 = col_x[fi], col_x[ti]
         local lo, hi = math.min(x1, x2), math.max(x1, x2)
-        -- Row 1: message label centered above arrow
-        draw_lifelines(y)
-        if ev.msg ~= "" then
-          local mw = disp_w(ev.msg)
+        local avail_w = math.max(12, hi - lo - 4)
+        local wrapped = wrap_text(ev.msg, avail_w)
+
+        -- Wrapped message lines centered cleanly above the arrow
+        for _, wl in ipairs(wrapped) do
+          draw_lifelines(y)
+          local mw = disp_w(wl)
           local start_x = math.max(lo + 2, math.floor((lo + hi - mw) / 2))
-          put_text(y, start_x, ev.msg)
-          label_rows[y] = { start_x = start_x, text = ev.msg }
+          local end_x = put_text(y, start_x, wl)
+          add_cell_span(y, start_x, end_x - 1, "MarkFlowDiagramText")
+          y = y + 1
         end
-        y = y + 1
-        -- Row 2: horizontal arrow
+
+        -- Horizontal arrow row
         draw_lifelines(y)
         local dash = ev.dashed and "┄" or "─"
         if x1 < x2 then
@@ -1037,64 +1121,98 @@ local function render_sequence_diagram(raw_lines)
         y = y + 1
       end
     elseif ev.kind == "note" then
+      -- Distinct double-border sticky-note box (`╔═╗ / ║ ✎ ... ║ / ╚═╝`) in secondary color
       local a = math.min(p_idx[ev.from], p_idx[ev.to])
       local b = math.max(p_idx[ev.from], p_idx[ev.to])
-      local nw = math.max(12, disp_w(ev.text) + 4)
+      local wrapped = wrap_text(ev.text, 34)
+      if #wrapped == 0 then
+        wrapped = { "" }
+      end
+      wrapped[1] = "✎ " .. wrapped[1]
+      local inner_w = 10
+      for _, wl in ipairs(wrapped) do
+        inner_w = math.max(inner_w, disp_w(wl))
+      end
+      local nw = inner_w + 4
       local nx
       if ev.pos == "right of" then
         nx = col_x[b] + 2
       elseif ev.pos == "left of" then
-        nx = math.max(1, col_x[a] - nw - 1)
+        nx = math.max(left_edge + 1, col_x[a] - nw - 1)
       else
-        nx = math.max(1, math.floor((col_x[a] + col_x[b]) / 2 - nw / 2))
+        nx = math.max(left_edge + 1, math.floor((col_x[a] + col_x[b]) / 2 - nw / 2))
       end
+
+      -- Top double border
       draw_lifelines(y)
-      draw_lifelines(y + 1)
-      draw_lifelines(y + 2)
-      set_cell(y, nx, "╭")
+      set_cell(y, nx, "╔")
       for x = nx + 1, nx + nw - 2 do
-        set_cell(y, x, "─")
+        set_cell(y, x, "═")
       end
-      set_cell(y, nx + nw - 1, "╮")
-      set_cell(y + 1, nx, "│")
-      put_text(y + 1, nx + 2, center_str(ev.text, nw - 4))
-      set_cell(y + 1, nx + nw - 1, "│")
-      set_cell(y + 2, nx, "╰")
+      set_cell(y, nx + nw - 1, "╗")
+      add_cell_span(y, nx, nx + nw - 1, "MarkFlowDiagramSecondary")
+      y = y + 1
+
+      -- Note body lines (clear interior cells so lifelines never bleed through the note)
+      for _, wl in ipairs(wrapped) do
+        draw_lifelines(y)
+        set_cell(y, nx, "║")
+        set_cell(y, nx + 1, " ")
+        add_cell_span(y, nx, nx, "MarkFlowDiagramSecondary")
+        put_text(y, nx + 2, pad_right(wl, inner_w))
+        add_cell_span(y, nx + 2, nx + nw - 3, "MarkFlowDiagramText")
+        set_cell(y, nx + nw - 2, " ")
+        set_cell(y, nx + nw - 1, "║")
+        add_cell_span(y, nx + nw - 1, nx + nw - 1, "MarkFlowDiagramSecondary")
+        y = y + 1
+      end
+
+      -- Bottom double border
+      draw_lifelines(y)
+      set_cell(y, nx, "╚")
       for x = nx + 1, nx + nw - 2 do
-        set_cell(y + 2, x, "─")
+        set_cell(y, x, "═")
       end
-      set_cell(y + 2, nx + nw - 1, "╯")
-      y = y + 3
+      set_cell(y, nx + nw - 1, "╝")
+      add_cell_span(y, nx, nx + nw - 1, "MarkFlowDiagramSecondary")
+      y = y + 1
       draw_lifelines(y)
       y = y + 1
     elseif ev.kind == "block_start" then
-      local hdr = "╭─ [" .. ev.kw .. "]" .. (ev.title ~= "" and (" " .. ev.title .. " ") or " ")
-      put_text(y, left_edge, hdr)
-      local hx = left_edge + disp_w(hdr)
-      for x = hx, right_edge - 1 do
-        set_cell(y, x, "─")
+      local hdr = "╭┄ [" .. ev.kw .. "]" .. (ev.title ~= "" and (" " .. ev.title .. " ") or " ")
+      local hx = put_text(y, left_edge, hdr)
+      local re = math.max(hx, right_edge)
+      if re > right_edge then
+        right_edge = re
       end
-      set_cell(y, math.max(hx, right_edge), "╮")
+      for x = hx, right_edge - 1 do
+        set_cell(y, x, "┄")
+      end
+      set_cell(y, right_edge, "╮")
+      add_cell_span(y, left_edge, right_edge, "MarkFlowDiagramInnerArrow")
+      block_depth = block_depth + 1
       y = y + 1
       draw_lifelines(y)
       y = y + 1
     elseif ev.kind == "block_mid" then
-      local hdr = "├─ [" .. ev.kw .. "]" .. (ev.title ~= "" and (" " .. ev.title .. " ") or " ")
-      put_text(y, left_edge, hdr)
-      local hx = left_edge + disp_w(hdr)
+      local hdr = "├┄ [" .. ev.kw .. "]" .. (ev.title ~= "" and (" " .. ev.title .. " ") or " ")
+      local hx = put_text(y, left_edge, hdr)
       for x = hx, right_edge - 1 do
-        set_cell(y, x, "─")
+        set_cell(y, x, "┄")
       end
       set_cell(y, math.max(hx, right_edge), "┤")
+      add_cell_span(y, left_edge, math.max(hx, right_edge), "MarkFlowDiagramInnerArrow")
       y = y + 1
       draw_lifelines(y)
       y = y + 1
     elseif ev.kind == "block_end" then
       set_cell(y, left_edge, "╰")
       for x = left_edge + 1, right_edge - 1 do
-        set_cell(y, x, "─")
+        set_cell(y, x, "┄")
       end
       set_cell(y, right_edge, "╯")
+      add_cell_span(y, left_edge, right_edge, "MarkFlowDiagramInnerArrow")
+      block_depth = math.max(0, block_depth - 1)
       y = y + 1
       draw_lifelines(y)
       y = y + 1
@@ -1105,31 +1223,49 @@ local function render_sequence_diagram(raw_lines)
   draw_pbox(y, "up")
   local total_h = y + 2
 
-  -- Flatten 2D grid to lines + collect message label highlight spans
+  -- Flatten 2D grid to lines & build cell-to-byte offset map for exact highlight spans
   local out = {}
-  local spans = {}
+  local byte_start = {}
+  local byte_end = {}
   for row = 1, total_h do
     local row_chars = {}
+    byte_start[row] = {}
+    byte_end[row] = {}
+    local cur_b = 0
     for x = 1, max_x do
       local ch = get_cell(row, x)
       if ch == nil then
+        byte_start[row][x] = cur_b
         table.insert(row_chars, " ")
+        cur_b = cur_b + 1
+        byte_end[row][x] = cur_b
       elseif ch ~= "" then
+        byte_start[row][x] = cur_b
         table.insert(row_chars, ch)
+        cur_b = cur_b + #ch
+        byte_end[row][x] = cur_b
+      else
+        byte_start[row][x] = cur_b
+        byte_end[row][x] = cur_b
       end
     end
     local line = table.concat(row_chars):gsub("%s+$", "")
     table.insert(out, line)
+  end
 
-    local lbl = label_rows[row]
-    if lbl and lbl.text ~= "" then
-      local s, e = line:find(lbl.text, 1, true)
-      if s and e then
+  local spans = {}
+  for _, cs in ipairs(cell_spans) do
+    local row = cs.row
+    local line = out[row]
+    if line and byte_start[row] then
+      local bs = byte_start[row][cs.x1]
+      local be = byte_end[row][cs.x2]
+      if bs and be and be > bs then
         table.insert(spans, {
           row = row,
-          col_start = s - 1,
-          col_end = e,
-          hl = "MarkFlowDiagramText",
+          col_start = math.min(bs, #line),
+          col_end = math.min(be, #line),
+          hl = cs.hl,
         })
       end
     end
@@ -1163,7 +1299,7 @@ function M.render_rich(source, max_width)
   elseif first:match("^statediagram") then
     return { lines = render_state_diagram(raw_lines), spans = {} }
   elseif first:match("^sequencediagram") then
-    local lines, spans = render_sequence_diagram(raw_lines)
+    local lines, spans = render_sequence_diagram(raw_lines, max_width or 116)
     return { lines = lines, spans = spans or {} }
   end
 

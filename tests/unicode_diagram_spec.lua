@@ -100,28 +100,44 @@ flowchart TD
     assert_true(has_secondary, "expected MarkFlowDiagramSecondary span between subgraphs")
   end)
 
-  it("renders sequenceDiagram with participant boxes, lifelines, arrows, self-calls, and alt blocks", function()
+  it("renders sequenceDiagram with wrapped labels, dashed white loop walls, and double-bordered notes", function()
     local src = [[
 sequenceDiagram
     participant C as Client
     participant S as API Server
-    C->>S: POST /login
-    S->>S: Verify JWT
-    alt Valid
+    Note over C,S: Session handshake starts here
+    C->>S: POST /api/v1/auth/login with long credentials payload
+    loop Retry up to 3 times
+        S->>S: Verify JWT token
         S-->>C: 200 OK
-    else Invalid
-        S-->>C: 401 Unauthorized
     end
 ]]
-    local out = unicode.render(src, 120)
-    local joined = table.concat(out, "\n")
-    assert_true(joined:find("Client", 1, true) ~= nil)
-    assert_true(joined:find("API Server", 1, true) ~= nil)
-    assert_true(joined:find("▶", 1, true) ~= nil)
-    assert_true(joined:find("◀", 1, true) ~= nil)
-    assert_true(joined:find("POST /login", 1, true) ~= nil)
-    assert_true(joined:find("Verify JWT", 1, true) ~= nil)
-    assert_true(joined:find("[alt] Valid", 1, true) ~= nil)
-    assert_true(joined:find("[else] Invalid", 1, true) ~= nil)
+    local res = unicode.render_rich(src, 90)
+    local joined = table.concat(res.lines, "\n")
+    -- Long message is wrapped across multiple lines without stretching overly wide
+    local max_line_w = 0
+    for _, l in ipairs(res.lines) do
+      max_line_w = math.max(max_line_w, vim.fn.strdisplaywidth(l))
+    end
+    assert_true(max_line_w <= 95, "sequence diagram should stay compact instead of stretching")
+    -- Dashed loop frame with vertical ┆ walls
+    assert_true(joined:find("╭┄ [loop]", 1, true) ~= nil)
+    assert_true(joined:find("┆", 1, true) ~= nil)
+    assert_true(joined:find("╰┄", 1, true) ~= nil)
+    -- Distinct double-bordered Note with ✎ icon
+    assert_true(joined:find("╔═", 1, true) ~= nil)
+    assert_true(joined:find("✎", 1, true) ~= nil)
+    assert_true(joined:find("╚═", 1, true) ~= nil)
+    -- White area box spans & secondary note spans present
+    local has_white_area, has_note_sec = false, false
+    for _, sp in ipairs(res.spans) do
+      if sp.hl == "MarkFlowDiagramInnerArrow" then
+        has_white_area = true
+      elseif sp.hl == "MarkFlowDiagramSecondary" then
+        has_note_sec = true
+      end
+    end
+    assert_true(has_white_area, "expected white MarkFlowDiagramInnerArrow spans for loop area")
+    assert_true(has_note_sec, "expected MarkFlowDiagramSecondary spans for note box")
   end)
 end)
