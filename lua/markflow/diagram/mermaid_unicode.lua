@@ -214,9 +214,39 @@ local function render_flowchart(raw_lines, max_width)
     end
   end
 
+  -- Split `A & B` only on top-level `&` outside brackets `[...]`, `(...)`, `{...}` and quotes `"..."`
+  -- so labels like `BeginTx[Mở Transaction & Upsert]` are never broken!
   local function split_amp(segment)
+    local raw_parts = {}
+    local cur = {}
+    local depth = 0
+    local in_quote = false
+    for i = 1, #segment do
+      local ch = segment:sub(i, i)
+      if ch == '"' then
+        in_quote = not in_quote
+        table.insert(cur, ch)
+      elseif not in_quote then
+        if ch == "[" or ch == "(" or ch == "{" then
+          depth = depth + 1
+          table.insert(cur, ch)
+        elseif ch == "]" or ch == ")" or ch == "}" then
+          depth = math.max(0, depth - 1)
+          table.insert(cur, ch)
+        elseif ch == "&" and depth == 0 then
+          table.insert(raw_parts, table.concat(cur))
+          cur = {}
+        else
+          table.insert(cur, ch)
+        end
+      else
+        table.insert(cur, ch)
+      end
+    end
+    table.insert(raw_parts, table.concat(cur))
+
     local ids = {}
-    for part in (segment .. "&"):gmatch("([^&]+)&") do
+    for _, part in ipairs(raw_parts) do
       local id, lbl, shape = parse_node_token(part)
       if id then
         ensure_node(id, lbl, cur_sub, shape)
@@ -323,8 +353,15 @@ local function render_flowchart(raw_lines, max_width)
   -- Returns lines, col_w, and a map `arrow_rows[1-indexed row] = true` for connector rows.
   local function render_node_column(ids)
     local in_col = {}
+    local in_degree = {}
     for _, id in ipairs(ids) do
       in_col[id] = true
+      in_degree[id] = 0
+    end
+    for _, e in ipairs(edges) do
+      if in_col[e.to] and e.from ~= e.to then
+        in_degree[e.to] = (in_degree[e.to] or 0) + 1
+      end
     end
 
     local function all_outgoing(id)
@@ -363,7 +400,16 @@ local function render_flowchart(raw_lines, max_width)
         return false
       end
       local low = vim.trim(lbl):lower()
-      return low == "false" or low == "no" or low == "fail" or low == "error" or low == "invalid" or low == "reject"
+      return low == "false"
+        or low == "no"
+        or low == "không"
+        or low == "khong"
+        or low == "sai"
+        or low == "fail"
+        or low == "error"
+        or low == "invalid"
+        or low == "reject"
+        or low:match("^false%s") ~= nil
     end
 
     local function is_positive_label(lbl)
@@ -371,7 +417,16 @@ local function render_flowchart(raw_lines, max_width)
         return false
       end
       local low = vim.trim(lbl):lower()
-      return low == "true" or low == "yes" or low == "ok" or low == "pass" or low == "valid" or low == "success"
+      return low == "true"
+        or low == "yes"
+        or low == "có"
+        or low == "co"
+        or low == "ok"
+        or low == "pass"
+        or low == "valid"
+        or low == "success"
+        or low:match("^true%s") ~= nil
+        or low:match("^có%s") ~= nil
     end
 
     -- Choose which outgoing edge stays on the main vertical spine and which branch(es) go to the right side.
@@ -482,14 +537,15 @@ local function render_flowchart(raw_lines, max_width)
 
             local side_box
             local target_outs = all_outgoing(target_id)
+            local is_exclusive_side = (in_degree[target_id] or 0) <= 1
             local is_single_merge_or_leaf = (#target_outs == 0)
               or (#target_outs == 1 and target_outs[1].to ~= id)
-            if in_col[target_id] and not rendered[target_id] and is_single_merge_or_leaf then
+            if in_col[target_id] and not rendered[target_id] and is_exclusive_side and is_single_merge_or_leaf then
               rendered[target_id] = true
               local s_drawer = (nodes[target_id].shape == "decision") and draw_decision_box or draw_box
               side_box = s_drawer(nodes[target_id].lines, 14)
             else
-              local ref_prefix = rendered[target_id] and "↺ " or "↗ "
+              local ref_prefix = rendered[target_id] and "↺ " or "↘ "
               local ref_title = (nodes[target_id] and nodes[target_id].lines and nodes[target_id].lines[1]) or target_id
               side_box = draw_box({ ref_prefix .. ref_title }, 14)
             end

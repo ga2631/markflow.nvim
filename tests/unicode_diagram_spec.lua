@@ -201,4 +201,21 @@ flowchart TD
     local _, count = joined:gsub("Insert Record", "")
     assert_eq(count, 1)
   end)
+
+  it("preserves & inside node labels and renders DiffStale{...} branches with shared CommitTx merge", function()
+    local src = [[
+flowchart TD
+    ParseEnv[Đọc danh sách ProxyEndpoint] --> BeginTx[Mở Transaction PostgreSQL & Upsert env-proxy-provider]
+    BeginTx --> DiffStale{Có route cũ bị gỡ khỏi Env?}
+    DiffStale -->|Không| CommitTx[Commit Transaction & Ghi Structured Log]
+    DiffStale -->|Có stale_route_ids| ReleaseLeases[Release toàn bộ active leases]
+    ReleaseLeases --> CommitTx
+]]
+    local out = unicode.render(src, 140)
+    local joined = table.concat(out, "\n")
+    assert_true(joined:find("Mở Transaction PostgreSQL & Upsert env-proxy-provider", 1, true) ~= nil)
+    assert_true(joined:find("Không ──▶", 1, true) ~= nil, "expected Không side branch on DiffStale")
+    assert_true(joined:find("Có stale_route_ids", 1, true) ~= nil)
+    assert_true(joined:find("Commit Transaction & Ghi Structured Log", 1, true) ~= nil)
+  end)
 end)
