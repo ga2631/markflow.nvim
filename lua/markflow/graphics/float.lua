@@ -63,7 +63,7 @@ local function pick_initial_index(items, cursor_row)
 end
 
 local function has_box_drawing(s)
-  for _, sym in ipairs({ "╭", "╮", "╰", "╯", "─", "│", "┆", "├", "┤", "┬", "┴", "┼" }) do
+  for _, sym in ipairs({ "╭", "╮", "╰", "╯", "─", "│", "┆", "├", "┤", "┬", "┴", "┼", "╱", "╲", "‹", "›" }) do
     if s:find(sym, 1, true) then
       return true
     end
@@ -107,13 +107,12 @@ local function highlight_diagram_buf(buf, lines, extra_spans, left_pad_bytes, to
         end
       end
 
-      -- 3. Highlight main text strictly inside node/state boxes (`│ <text> │`)
-      --    (also handles boxes with left/right ports `┤ <text> ├`)
+      -- 3. Highlight main text strictly inside node/state/decision boxes (`│ <text> │`, `‹ <text> ›`, `╱ <text> ╲`)
       local walls = {}
       local search_pos = 1
       while search_pos <= #line do
         local best_s, best_e
-        for _, wsym in ipairs({ "│", "├", "┤" }) do
+        for _, wsym in ipairs({ "│", "├", "┤", "‹", "›", "╱", "╲" }) do
           local s, e = line:find(wsym, search_pos, true)
           if s and (not best_s or s < best_s) then
             best_s, best_e = s, e

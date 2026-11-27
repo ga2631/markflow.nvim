@@ -64,6 +64,32 @@ local function draw_box(text_lines, min_inner)
   return out, inner_w + 4
 end
 
+---Draw an angled diamond/decision box for conditional (true/false) nodes `{...}`.
+---@param text_lines string[]
+---@param min_inner? integer
+---@return string[] lines, integer width
+local function draw_decision_box(text_lines, min_inner)
+  local inner_w = min_inner or 12
+  for _, l in ipairs(text_lines) do
+    inner_w = math.max(inner_w, disp_w(l))
+  end
+  local top = " ╱" .. string.rep("─", inner_w) .. "╲ "
+  local bot = " ╲" .. string.rep("─", inner_w) .. "╱ "
+  local out = { top }
+  if #text_lines == 1 then
+    table.insert(out, "‹ " .. center_str(text_lines[1], inner_w) .. " ›")
+  else
+    local mid = math.ceil(#text_lines / 2)
+    for i, l in ipairs(text_lines) do
+      local left_w = (i <= mid) and "╱ " or "╲ "
+      local right_w = (i <= mid) and " ╲" or " ╱"
+      table.insert(out, left_w .. center_str(l, inner_w) .. right_w)
+    end
+  end
+  table.insert(out, bot)
+  return out, inner_w + 4
+end
+
 ---Draw a titled outer frame around child lines (for subgraphs).
 ---@param title string
 ---@param child_lines string[]
@@ -109,37 +135,38 @@ end
 
 ---Parse a single node token like `ID["Text"]`, `ID(Text)`, `ID{Text}`, or bare `ID`.
 ---@param token string
----@return string|nil id, string[]|nil label_lines
+---@return string|nil id, string[]|nil label_lines, string|nil shape
 local function parse_node_token(token)
   local s = vim.trim(token)
   if s == "" then
-    return nil, nil
+    return nil, nil, nil
   end
   -- ID["..."] or ID[...]
   local id, inner = s:match("^([%w_%-]+)%s*%[(.*)%]$")
   if id then
-    return id, clean_label(inner)
+    return id, clean_label(inner), "box"
   end
   -- ID(["..."]) or ID((...)) or ID(...)
   id, inner = s:match("^([%w_%-]+)%s*%(%[(.*)%]%)$")
   if id then
-    return id, clean_label(inner)
+    return id, clean_label(inner), "box"
   end
   id, inner = s:match("^([%w_%-]+)%s*%((.*)%)$")
   if id then
-    return id, clean_label(inner)
+    return id, clean_label(inner), "box"
   end
-  -- ID{...}
+  -- ID{{...}} or ID{...} -> decision / diamond shape
   id, inner = s:match("^([%w_%-]+)%s*%{(.*)%}$")
   if id then
-    return id, clean_label(inner)
+    inner = inner:gsub("^%{(.*)%}$", "%1")
+    return id, clean_label(inner), "decision"
   end
   -- Bare ID
   id = s:match("^([%w_%-]+)$")
   if id then
-    return id, nil
+    return id, nil, nil
   end
-  return nil, nil
+  return nil, nil, nil
 end
 
 ---Render flowchart / graph diagrams.
@@ -158,12 +185,13 @@ local function render_flowchart(raw_lines, max_width)
   local edges = {} -- { from, to, style, label }
   local cur_sub = nil
 
-  local function ensure_node(id, label_lines, sub)
+  local function ensure_node(id, label_lines, sub, shape)
     if not nodes[id] then
       nodes[id] = {
         id = id,
         lines = label_lines or { id },
         subgraph = sub,
+        shape = shape or "box",
       }
       table.insert(node_order, id)
       if sub then
@@ -172,6 +200,9 @@ local function render_flowchart(raw_lines, max_width)
     else
       if label_lines and #label_lines > 0 then
         nodes[id].lines = label_lines
+      end
+      if shape == "decision" then
+        nodes[id].shape = "decision"
       end
       if sub and not nodes[id].subgraph then
         nodes[id].subgraph = sub
@@ -183,9 +214,9 @@ local function render_flowchart(raw_lines, max_width)
   local function split_amp(segment)
     local ids = {}
     for part in (segment .. "&"):gmatch("([^&]+)&") do
-      local id, lbl = parse_node_token(part)
+      local id, lbl, shape = parse_node_token(part)
       if id then
-        ensure_node(id, lbl, cur_sub)
+        ensure_node(id, lbl, cur_sub, shape)
         table.insert(ids, id)
       end
     end
@@ -266,10 +297,20 @@ local function render_flowchart(raw_lines, max_width)
           end
         end
       else
-        local id, lbl = parse_node_token(line)
+        local id, lbl, shape = parse_node_token(line)
         if id then
-          ensure_node(id, lbl, cur_sub)
+          ensure_node(id, lbl, cur_sub, shape)
         end
+      end
+    end
+  end
+
+  -- Auto-mark nodes with true/false (or yes/no) outgoing branches as decision shapes
+  for _, e in ipairs(edges) do
+    if e.label and nodes[e.from] then
+      local low = e.label:lower()
+      if low == "true" or low == "false" or low == "yes" or low == "no" then
+        nodes[e.from].shape = "decision"
       end
     end
   end
@@ -279,7 +320,8 @@ local function render_flowchart(raw_lines, max_width)
   local function render_node_column(ids)
     local col_w = 20
     for _, id in ipairs(ids) do
-      local _, bw = draw_box(nodes[id].lines, 18)
+      local drawer = (nodes[id].shape == "decision") and draw_decision_box or draw_box
+      local _, bw = drawer(nodes[id].lines, 18)
       col_w = math.max(col_w, bw)
     end
     for i = 1, #ids - 1 do
@@ -294,7 +336,8 @@ local function render_flowchart(raw_lines, max_width)
     local out = {}
     local arrow_rows = {}
     for i, id in ipairs(ids) do
-      local b = draw_box(nodes[id].lines, col_w - 4)
+      local drawer = (nodes[id].shape == "decision") and draw_decision_box or draw_box
+      local b = drawer(nodes[id].lines, col_w - 4)
       for _, bl in ipairs(b) do
         table.insert(out, bl)
       end

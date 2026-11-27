@@ -158,4 +158,20 @@ sequenceDiagram
     assert_true(joined:find("Line B", 1, true) ~= nil)
     assert_true(joined:find("Web", 1, true) ~= nil and joined:find("Client", 1, true) ~= nil)
   end)
+
+  it("renders flowchart true/false decision nodes as angled diamond boxes", function()
+    local src = [[
+flowchart TD
+    A["Start"] --> B{Is valid?}
+    B -->|true| C["Accept"]
+    B -->|false| D["Reject"]
+]]
+    local out = unicode.render(src, 100)
+    local joined = table.concat(out, "\n")
+    assert_true(joined:find("╱", 1, true) ~= nil)
+    assert_true(joined:find("╲", 1, true) ~= nil)
+    assert_true(joined:find("‹", 1, true) ~= nil)
+    assert_true(joined:find("›", 1, true) ~= nil)
+    assert_true(joined:find("Is valid?", 1, true) ~= nil)
+  end)
 end)
