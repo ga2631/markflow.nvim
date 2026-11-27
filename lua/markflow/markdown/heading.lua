@@ -19,12 +19,28 @@ function M.render(bufnr, ns, lines, code_rows, cursor_row, opts, win_width)
   for idx, line in ipairs(lines) do
     local row = idx - 1
     if not code_rows[row] then
+      local is_cursor = anti.enabled and row >= (cursor_row - anti.above) and row <= (cursor_row + anti.below)
+
+      -- Horizontal rules / thematic breaks: ---, ***, ___
+      local trimmed = vim.trim(line)
+      if
+        not is_cursor
+        and (trimmed:match("^%-+%-+%-$") or trimmed:match("^%*+%*+%*$") or trimmed:match("^_+_+_$"))
+      then
+        vim.api.nvim_buf_set_extmark(bufnr, ns, row, 0, {
+          end_col = #line,
+          conceal = "",
+          virt_text = { { string.rep("─", width), "MarkFlowRule" } },
+          virt_text_pos = "overlay",
+          priority = 115,
+        })
+      end
+
       local hashes, title = line:match("^(#+)%s+(.*)$")
       if hashes and #hashes <= 6 then
         local level = #hashes
         local hl_bg = "MarkFlowH" .. level .. "Bg"
         local hl_border = "MarkFlowH" .. level .. "Border"
-        local is_cursor = anti.enabled and row >= (cursor_row - anti.above) and row <= (cursor_row + anti.below)
 
         -- Full-width banner background
         vim.api.nvim_buf_set_extmark(bufnr, ns, row, 0, {

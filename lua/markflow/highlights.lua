@@ -25,9 +25,10 @@ function M.apply()
     italic = false,
   })
 
-  -- Pipe tables
+  -- Pipe tables & horizontal rules
   vim.api.nvim_set_hl(0, "MarkFlowTableBorder", { fg = hl.table_border_fg })
   vim.api.nvim_set_hl(0, "MarkFlowTableHead", { fg = hl.table_head_fg, bold = true })
+  vim.api.nvim_set_hl(0, "MarkFlowRule", { fg = "#30363D" })
 
   -- Lists & Checkboxes
   vim.api.nvim_set_hl(0, "MarkFlowBullet", { fg = "#58A6FF", bold = true })

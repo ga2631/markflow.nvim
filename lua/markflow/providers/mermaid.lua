@@ -139,10 +139,9 @@ function M.render_async(block, out_png, opts, cb)
     opts.background or "transparent",
     "-s",
     tostring(opts.scale or 2),
-    "-w",
-    tostring(opts.width or 1400),
     "-c",
     tmp_cfg,
+    "-q",
   }
   for _, extra in ipairs(opts.extra_args or {}) do
     table.insert(args, extra)
