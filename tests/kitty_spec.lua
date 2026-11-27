@@ -2,12 +2,12 @@ local kitty = require("markflow.graphics.kitty")
 local terminal = require("markflow.graphics.terminal")
 
 describe("graphics.kitty", function()
-  it("encodes two-step a=t + a=p U=1 transmit sequence with base64 file path and no p=1", function()
-    local seq = kitty.encode_transmit_file(65537, "/tmp/test.png", 40, 12)
+  it("encodes two-step transmit + a=p U=1 C=1 sequence with base64 file path", function()
+    local seq = kitty.encode_transmit_file(65537, "/tmp/test.png", 40, 12, 1)
     local expected_b64 = vim.base64.encode("/tmp/test.png")
-    local expected = "\27_Ga=t,f=100,t=f,i=65537,q=2;"
+    local expected = "\27_Gf=100,t=f,i=65537,q=2;"
       .. expected_b64
-      .. "\27\\\27_Ga=p,i=65537,U=1,c=40,r=12,q=2\27\\"
+      .. "\27\\\27_Ga=p,U=1,i=65537,p=1,C=1,c=40,r=12,q=2\27\\"
     assert_eq(seq, expected)
   end)
 
@@ -23,12 +23,12 @@ describe("graphics.kitty", function()
     assert_eq(kitty.wrap_tmux(raw, false), raw)
   end)
 
-  it("builds Unicode placeholder virt_lines with row diacritics and image_id highlight", function()
-    local vl = kitty.build_virt_lines(0x010002, 5, 3, 2)
+  it("builds Unicode placeholder virt_lines with row+col diacritics and image_id/placement_id highlight", function()
+    local vl = kitty.build_virt_lines(0x010002, 5, 3, 2, 1)
     assert_eq(#vl, 3)
     -- Each line has pad chunk + placeholder chunk
     assert_eq(vl[1][1][1], "  ")
-    assert_eq(vl[1][2][2], "MarkFlowKittyImg_65538")
+    assert_eq(vl[1][2][2], "MarkFlowKittyImg_65538_1")
     -- Starts with U+10EEEE + row diacritic + col0 diacritic
     assert_true(vl[1][2][1]:find(kitty.PLACEHOLDER, 1, true) == 1)
   end)
