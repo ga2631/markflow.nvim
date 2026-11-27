@@ -86,7 +86,12 @@ M.defaults = {
   },
 
   math = {
-    enabled = true, -- pure-Lua Unicode LaTeX renderer for $...$ and $$...$$
+    enabled = true,
+    inline_kitty = true, -- render $$...$$ inline with TeX-grade MathJax + Kitty t=d (0 PNG files on disk)
+    color = "#E6EDF3",
+    font_px = 26,
+    scale = 2.2,
+    max_rows = 8,
   },
 
   toc = {

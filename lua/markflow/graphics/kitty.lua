@@ -152,6 +152,53 @@ function M.transmit_file(image_id, png_path, cols, rows)
   return M.write(transmit) and M.write(place)
 end
 
+---Build Kitty APC direct-transmission (t=d, in-memory base64 PNG chunks) + U=1 virtual placement.
+---Zero files written to disk; works locally on Ghostty/Kitty and over SSH.
+---@param image_id integer
+---@param png_b64 string
+---@param cols integer
+---@param rows integer
+---@return string[] chunks
+function M.encode_transmit_direct(image_id, png_b64, cols, rows)
+  local chunk_size = 4096
+  local out = {}
+  local len = #png_b64
+  local offset = 1
+  local first = true
+
+  while offset <= len do
+    local chunk = png_b64:sub(offset, offset + chunk_size - 1)
+    offset = offset + chunk_size
+    local more = (offset <= len) and 1 or 0
+    if first then
+      table.insert(out, string.format("\27_Ga=t,f=100,t=d,i=%d,m=%d,q=2;%s\27\\", image_id, more, chunk))
+      first = false
+    else
+      table.insert(out, string.format("\27_Gm=%d,q=2;%s\27\\", more, chunk))
+    end
+  end
+
+  table.insert(out, string.format("\27_Ga=p,U=1,i=%d,C=1,c=%d,r=%d,q=2\27\\", image_id, cols, rows))
+  return out
+end
+
+---@param image_id integer
+---@param png_b64 string
+---@param cols integer
+---@param rows integer
+---@return boolean
+function M.transmit_direct(image_id, png_b64, cols, rows)
+  local c = math.min(cols, M.MAX_GRID)
+  local r = math.min(rows, M.MAX_GRID)
+  local chunks = M.encode_transmit_direct(image_id, png_b64, c, r)
+  for _, seq in ipairs(chunks) do
+    if not M.write(seq) then
+      return false
+    end
+  end
+  return true
+end
+
 ---@param image_id integer
 ---@return boolean
 function M.delete(image_id)

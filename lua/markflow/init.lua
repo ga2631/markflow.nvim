@@ -48,6 +48,7 @@ function M.setup(user_opts)
     group = group,
     callback = function()
       graphics.clear_all()
+      require("markflow.markdown.math").clear_all()
       require("markflow.graphics.float").close()
     end,
   })
@@ -95,8 +96,10 @@ function M.toggle()
 end
 
 function M.refresh(bufnr)
+  local math_md = require("markflow.markdown.math")
   if bufnr then
     graphics.clear_buffer(bufnr)
+    math_md.clear_buffer(bufnr)
     engine.render(bufnr, true)
     return
   end
@@ -105,12 +108,14 @@ function M.refresh(bufnr)
   for b in pairs(state.buffers) do
     if vim.api.nvim_buf_is_valid(b) then
       graphics.clear_buffer(b)
+      math_md.clear_buffer(b)
       engine.render(b, true)
       refreshed = true
     end
   end
   if not refreshed and vim.api.nvim_buf_is_valid(cur) then
     graphics.clear_buffer(cur)
+    math_md.clear_buffer(cur)
     engine.render(cur, true)
   end
 end

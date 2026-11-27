@@ -62,6 +62,7 @@ function M.render(bufnr, include_graphics)
   if not state.enabled or not st.enabled then
     vim.api.nvim_buf_clear_namespace(bufnr, state.ns_text, 0, -1)
     graphics.clear_buffer(bufnr)
+    math_md.clear_buffer(bufnr)
     if win then
       apply_win_options(win, false)
     end
@@ -83,7 +84,7 @@ function M.render(bufnr, include_graphics)
   list.render(bufnr, state.ns_text, lines, code_rows, cursor_row, opts)
   callout.render(bufnr, state.ns_text, lines, code_rows, cursor_row, opts)
   pipe_table.render(bufnr, state.ns_text, lines, code_rows, cursor_row, opts)
-  math_md.render(bufnr, state.ns_text, lines, code_rows, cursor_row, opts)
+  math_md.render(bufnr, state.ns_text, lines, code_rows, cursor_row, opts, win_width)
 
   st.last_cursor_row = cursor_row
 
@@ -167,6 +168,7 @@ function M.attach(bufnr)
       if row ~= st.last_cursor_row then
         M.render(bufnr, false)
         graphics.update_cursor(bufnr, row)
+        math_md.update_cursor(bufnr, row)
       end
     end,
   })
@@ -195,6 +197,7 @@ function M.attach(bufnr)
     buffer = bufnr,
     callback = function()
       graphics.clear_buffer(bufnr)
+      math_md.clear_buffer(bufnr)
       state.clear_buf(bufnr)
     end,
   })

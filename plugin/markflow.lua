@@ -51,3 +51,7 @@ end, { desc = "Show MarkFlow diagram cache stats" })
 cmd("MarkFlowInstall", function()
   require("markflow.providers.mermaid").install()
 end, { desc = "Install @mermaid-js/mermaid-cli (mmdc) locally for MarkFlow" })
+
+cmd("MarkFlowInstallMath", function()
+  require("markflow.providers.math").install()
+end, { desc = "Install mathjax-full + @resvg/resvg-js for TeX-grade inline math" })

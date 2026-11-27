@@ -11,6 +11,15 @@ describe("graphics.kitty", function()
     assert_eq(seq, expected)
   end)
 
+  it("encodes chunked in-memory direct transmission (t=d) + U=1 placement", function()
+    local big_b64 = string.rep("A", 5000)
+    local chunks = kitty.encode_transmit_direct(200, big_b64, 30, 3)
+    assert_eq(#chunks, 3) -- 2 data chunks (4096 + 904) + 1 a=p placement
+    assert_true(chunks[1]:find("a=t,f=100,t=d,i=200,m=1,q=2;", 1, true) ~= nil)
+    assert_true(chunks[2]:find("m=0,q=2;", 1, true) ~= nil)
+    assert_eq(chunks[3], "\27_Ga=p,U=1,i=200,C=1,c=30,r=3,q=2\27\\")
+  end)
+
   it("encodes delete image sequence", function()
     assert_eq(kitty.encode_delete(65537), "\27_Ga=d,d=I,i=65537,q=2\27\\")
   end)
