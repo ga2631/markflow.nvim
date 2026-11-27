@@ -38,17 +38,22 @@ flowchart TD
     assert_true(out[1]:find("BEFORE", 1, true) ~= nil and out[1]:find("AFTER", 1, true) ~= nil)
   end)
 
-  it("renders stateDiagram-v2 with labels and self-loops", function()
+  it("renders stateDiagram-v2 with connected arrows, back-edges and self-loops", function()
     local src = [[
 stateDiagram-v2
     [*] --> fresh: First observation
     fresh --> rising: Score >= 50
+    rising --> fresh: Reset
+    fresh --> archive: Low score
     archive --> archive: Keep forever
 ]]
     local out = unicode.render(src, 120)
     local joined = table.concat(out, "\n")
     assert_true(joined:find("START", 1, true) ~= nil)
-    assert_true(joined:find("[fresh]", 1, true) ~= nil)
+    assert_true(joined:find("fresh", 1, true) ~= nil)
+    assert_true(joined:find("▼", 1, true) ~= nil)
+    assert_true(joined:find("▲", 1, true) ~= nil)
+    assert_true(joined:find("◀", 1, true) ~= nil)
     assert_true(joined:find("↻", 1, true) ~= nil)
   end)
 

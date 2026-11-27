@@ -357,25 +357,28 @@ local function render_flowchart(raw_lines, max_width)
   return out
 end
 
----Render stateDiagram / stateDiagram-v2.
+---Render stateDiagram / stateDiagram-v2 as a connected Unicode graph:
+---  - Topological spine (start -> intermediate -> sink states) connected with ▼
+---  - Back-edges routed on dedicated left-side lanes (╭──► ... ╰──)
+---  - Forward skip-edges routed on dedicated right-side lanes (├──╮ ... ◄──╯)
+---  - Self-loops drawn directly on each state box (↻ label)
 ---@param raw_lines string[]
 ---@return string[]
 local function render_state_diagram(raw_lines)
-  local states = {}
-  local state_order = {}
-  local transitions = {} -- from -> { { to, label } }
+  local state_set = {}
+  local parse_order = {}
+  local edges = {} -- { from, to, label }
 
   local function ensure_state(name)
-    if not states[name] then
-      states[name] = true
-      table.insert(state_order, name)
-      transitions[name] = {}
+    if not state_set[name] then
+      state_set[name] = true
+      table.insert(parse_order, name)
     end
   end
 
   for idx = 2, #raw_lines do
     local line = vim.trim(raw_lines[idx])
-    if line ~= "" and not line:match("^%%%%") then
+    if line ~= "" and not line:match("^%%%%") and not line:match("^direction%s+") then
       local src, dst, lbl = line:match("^(.-)%s*%-%->%s*([^:]+):?(.*)$")
       if src and dst then
         src = vim.trim(src)
@@ -383,34 +386,291 @@ local function render_state_diagram(raw_lines)
         lbl = vim.trim(lbl or "")
         ensure_state(src)
         ensure_state(dst)
-        table.insert(transitions[src], { to = dst, label = lbl })
+        table.insert(edges, { from = src, to = dst, label = lbl })
       end
     end
   end
 
-  local out = {}
-  for _, st in ipairs(state_order) do
-    local trans = transitions[st] or {}
-    if #trans > 0 then
-      local label = (st == "[*]") and "● START" or st
-      local box = draw_box({ label }, math.max(12, disp_w(label)))
-      for _, bl in ipairs(box) do
-        table.insert(out, bl)
-      end
-      for ti, tr in ipairs(trans) do
-        local branch = (ti == #trans) and "  ╰──▶ " or "  ├──▶ "
-        local target = (tr.to == "[*]") and "◉ END" or ("[" .. tr.to .. "]")
-        local self_tag = (tr.to == st) and " ↻" or ""
-        local desc = (tr.label ~= "") and ("  : " .. tr.label) or ""
-        table.insert(out, branch .. target .. self_tag .. desc)
-      end
-      table.insert(out, "")
-    end
-  end
-
-  if #out == 0 then
+  if #parse_order == 0 then
     return draw_frame("stateDiagram", raw_lines)
   end
+
+  -- 1. Order states along primary lifecycle spine:
+  --    Start at [*] (or first state), follow non-sink transitions first, push sink/terminal states last.
+  local out_non_self = {}
+  for _, s in ipairs(parse_order) do
+    out_non_self[s] = {}
+  end
+  for _, e in ipairs(edges) do
+    if e.from ~= e.to then
+      table.insert(out_non_self[e.from], e.to)
+    end
+  end
+
+  local is_sink = {}
+  for _, s in ipairs(parse_order) do
+    if #out_non_self[s] == 0 and s ~= "[*]" then
+      is_sink[s] = true
+    end
+  end
+
+  local ordered = {}
+  local visited = {}
+  local function dfs_spine(s)
+    if visited[s] then
+      return
+    end
+    visited[s] = true
+    table.insert(ordered, s)
+    -- Visit non-sink targets first so main spine stays contiguous
+    for _, nxt in ipairs(out_non_self[s] or {}) do
+      if not is_sink[nxt] and not visited[nxt] then
+        dfs_spine(nxt)
+      end
+    end
+  end
+
+  if state_set["[*]"] then
+    dfs_spine("[*]")
+  end
+  for _, s in ipairs(parse_order) do
+    if not is_sink[s] and not visited[s] then
+      dfs_spine(s)
+    end
+  end
+  for _, s in ipairs(parse_order) do
+    if not visited[s] then
+      visited[s] = true
+      table.insert(ordered, s)
+    end
+  end
+
+  local idx_of = {}
+  for i, s in ipairs(ordered) do
+    idx_of[s] = i
+  end
+
+  -- 2. Classify edges: spine (i -> i+1), self-loop (i -> i), skip-forward (i -> j, j > i+1), back-edge (i -> j, j < i)
+  local spine_edge = {} -- i -> edge
+  local self_loops = {} -- i -> edge[]
+  local skip_edges = {} -- { from_i, to_i, label }
+  local back_edges = {} -- { from_i, to_i, label }
+
+  for _, e in ipairs(edges) do
+    local fi, ti = idx_of[e.from], idx_of[e.to]
+    if fi == ti then
+      self_loops[fi] = self_loops[fi] or {}
+      table.insert(self_loops[fi], e)
+    elseif ti == fi + 1 and not spine_edge[fi] then
+      spine_edge[fi] = e
+    elseif ti > fi then
+      table.insert(skip_edges, { from_i = fi, to_i = ti, label = e.label })
+    else
+      table.insert(back_edges, { from_i = fi, to_i = ti, label = e.label })
+    end
+  end
+
+  -- Sort skip/back edges by span (shorter spans get inner lanes so lines don't cross unnecessarily)
+  table.sort(skip_edges, function(a, b)
+    return (a.to_i - a.from_i) < (b.to_i - b.from_i)
+  end)
+  table.sort(back_edges, function(a, b)
+    return (a.from_i - a.to_i) < (b.from_i - b.to_i)
+  end)
+
+  -- 3. Compute layout coordinates on a 2D character grid
+  local box_inner_w = 14
+  for _, s in ipairs(ordered) do
+    local display = (s == "[*]") and "● START" or s
+    box_inner_w = math.max(box_inner_w, disp_w(display) + 2)
+  end
+  local box_w = box_inner_w + 4 -- ╭ + space + inner + space + ╮
+
+  local left_lanes = #back_edges
+  local left_margin = left_lanes > 0 and (left_lanes * 6 + 5) or 2
+  local box_left = left_margin
+  local box_right = box_left + box_w - 1
+  local spine_x = box_left + math.floor(box_w / 2)
+
+  -- Vertical placement of each box (each box is 3 rows tall; gap between boxes is 3 rows for arrow + label)
+  local box_top = {}
+  local box_mid = {}
+  local box_bot = {}
+  local cur_y = 1
+  for i = 1, #ordered do
+    box_top[i] = cur_y
+    box_mid[i] = cur_y + 1
+    box_bot[i] = cur_y + 2
+    cur_y = cur_y + 6
+  end
+  local total_h = box_bot[#ordered]
+
+  -- 2D sparse cell grid (1-indexed y, x)
+  local grid = {}
+  local max_x = box_right + 2
+  local function set_cell(y, x, ch)
+    if y < 1 or x < 1 then
+      return
+    end
+    grid[y] = grid[y] or {}
+    grid[y][x] = ch
+    if x > max_x then
+      max_x = x
+    end
+  end
+  local function get_cell(y, x)
+    return grid[y] and grid[y][x] or nil
+  end
+  local function put_text(y, x, str)
+    local cx = x
+    local chars = vim.fn.split(str, "\\zs")
+    for _, ch in ipairs(chars) do
+      local w = disp_w(ch)
+      set_cell(y, cx, ch)
+      for k = 1, w - 1 do
+        set_cell(y, cx + k, "") -- wide char continuation
+      end
+      cx = cx + math.max(1, w)
+    end
+    return cx
+  end
+
+  local function draw_hline(y, x1, x2)
+    local a, b = math.min(x1, x2), math.max(x1, x2)
+    for x = a, b do
+      local existing = get_cell(y, x)
+      if existing == "│" then
+        set_cell(y, x, "┼")
+      elseif not existing or existing == " " then
+        set_cell(y, x, "─")
+      end
+    end
+  end
+
+  local function draw_vline(x, y1, y2)
+    local a, b = math.min(y1, y2), math.max(y1, y2)
+    for y = a, b do
+      local existing = get_cell(y, x)
+      if existing == "─" then
+        set_cell(y, x, "┼")
+      elseif not existing or existing == " " then
+        set_cell(y, x, "│")
+      end
+    end
+  end
+
+  -- 4. Draw state boxes
+  for i, s in ipairs(ordered) do
+    local display = (s == "[*]") and "● START" or s
+    local top_y, mid_y, bot_y = box_top[i], box_mid[i], box_bot[i]
+    set_cell(top_y, box_left, "╭")
+    draw_hline(top_y, box_left + 1, box_right - 1)
+    set_cell(top_y, box_right, "╮")
+
+    set_cell(mid_y, box_left, "│")
+    put_text(mid_y, box_left + 2, center_str(display, box_inner_w))
+    set_cell(mid_y, box_right, "│")
+
+    set_cell(bot_y, box_left, "╰")
+    draw_hline(bot_y, box_left + 1, box_right - 1)
+    set_cell(bot_y, box_right, "╯")
+  end
+
+  -- 5. Draw spine arrows (i -> i+1)
+  for i = 1, #ordered - 1 do
+    local e = spine_edge[i]
+    if e then
+      set_cell(box_bot[i], spine_x, "┬")
+      set_cell(box_bot[i] + 1, spine_x, "│")
+      set_cell(box_bot[i] + 2, spine_x, "│")
+      set_cell(box_top[i + 1] - 1, spine_x, "▼")
+      if e.label and e.label ~= "" then
+        put_text(box_bot[i] + 1, spine_x + 2, e.label)
+      end
+    end
+  end
+
+  -- 6. Draw right-side skip-edges (from_i -> to_i where to_i > from_i + 1)
+  local right_lane_base = box_right + 6
+  local lane_step = 6
+  local legend = {}
+  for lane_idx, e in ipairs(skip_edges) do
+    local lx = right_lane_base + (lane_idx - 1) * lane_step
+    local y_from = box_mid[e.from_i]
+    local y_to = box_mid[e.to_i]
+    set_cell(y_from, box_right, "├")
+    draw_hline(y_from, box_right + 1, lx - 1)
+    set_cell(y_from, lx, "╮")
+    draw_vline(lx, y_from + 1, y_to - 1)
+    set_cell(y_to, lx, "╯")
+    draw_hline(y_to, box_right + 2, lx - 1)
+    set_cell(y_to, box_right + 1, "◀")
+    if e.label and e.label ~= "" then
+      local tag = string.format("[%d]", #legend + 1)
+      put_text(y_from - 1, math.max(box_right + 2, lx - 1), tag)
+      table.insert(legend, string.format("  %s  %s ──▶ %s : %s", tag, ordered[e.from_i], ordered[e.to_i], e.label))
+    end
+  end
+
+  -- 7. Draw left-side back-edges (from_i -> to_i where to_i < from_i)
+  for lane_idx, e in ipairs(back_edges) do
+    local lx = box_left - 5 - (lane_idx - 1) * lane_step
+    local y_from = box_mid[e.from_i]
+    local y_to = box_mid[e.to_i]
+    set_cell(y_from, box_left, "┤")
+    draw_hline(y_from, lx + 1, box_left - 1)
+    set_cell(y_from, lx, "╰")
+    draw_vline(lx, y_to + 1, y_from - 1)
+    set_cell(y_to, lx, "╭")
+    draw_hline(y_to, lx + 1, box_left - 2)
+    set_cell(y_to, box_left - 1, "▶")
+    local label_y = math.floor((y_from + y_to) / 2)
+    set_cell(label_y, lx, "▲")
+    if e.label and e.label ~= "" then
+      local tag = string.format("[%d]", #legend + 1)
+      put_text(label_y, math.max(1, lx - 4), tag)
+      table.insert(legend, string.format("  %s  %s ──▶ %s : %s", tag, ordered[e.from_i], ordered[e.to_i], e.label))
+    end
+  end
+
+  -- 8. Place self-loop indicators cleanly to the right of all right-side lanes
+  local right_info_x = right_lane_base + math.max(0, #skip_edges) * lane_step + 2
+  for i = 1, #ordered do
+    local loops = self_loops[i]
+    if loops and #loops > 0 then
+      local parts = {}
+      for _, le in ipairs(loops) do
+        table.insert(parts, le.label ~= "" and ("↻ " .. le.label) or "↻")
+      end
+      put_text(box_mid[i], right_info_x, table.concat(parts, " | "))
+    end
+  end
+
+  -- Flatten 2D grid to lines
+  local out = {}
+  for y = 1, total_h do
+    local row_chars = {}
+    for x = 1, max_x do
+      local ch = get_cell(y, x)
+      if ch == nil then
+        table.insert(row_chars, " ")
+      elseif ch ~= "" then
+        table.insert(row_chars, ch)
+      end
+    end
+    local line = table.concat(row_chars):gsub("%s+$", "")
+    table.insert(out, line)
+  end
+
+  -- Append transition legend for routed skip/back edges so full labels are always readable
+  if #legend > 0 then
+    table.insert(out, "")
+    table.insert(out, "  Transitions:")
+    for _, l in ipairs(legend) do
+      table.insert(out, l)
+    end
+  end
+
   return out
 end
 
