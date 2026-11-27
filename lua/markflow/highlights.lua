@@ -43,6 +43,11 @@ function M.apply()
   vim.api.nvim_set_hl(0, "MarkFlowError", { fg = "#FB7185", bold = true })
   vim.api.nvim_set_hl(0, "MarkFlowQuote", { fg = "#8B949E" })
 
+  -- Math / LaTeX rendering ($...$ and $$...$$)
+  vim.api.nvim_set_hl(0, "MarkFlowMathInline", { fg = "#D2A8FF" })
+  vim.api.nvim_set_hl(0, "MarkFlowMathBlock", { fg = "#E6EDF3", bold = true })
+  vim.api.nvim_set_hl(0, "MarkFlowMathBorder", { fg = "#FB7185", bold = true })
+
   -- Graphics status, errors & Unicode diagram viewer
   vim.api.nvim_set_hl(0, "MarkFlowGraphicStatus", { fg = "#8B949E", italic = true })
   vim.api.nvim_set_hl(0, "MarkFlowGraphicError", { fg = "#FB7185", italic = true })

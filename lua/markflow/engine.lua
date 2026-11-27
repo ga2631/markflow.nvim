@@ -6,6 +6,7 @@ local code = require("markflow.markdown.code")
 local list = require("markflow.markdown.list")
 local callout = require("markflow.markdown.callout")
 local pipe_table = require("markflow.markdown.table")
+local math_md = require("markflow.markdown.math")
 local graphics = require("markflow.graphics.manager")
 local providers = require("markflow.providers")
 local toc_sidebar = require("markflow.toc.sidebar")
@@ -82,6 +83,7 @@ function M.render(bufnr, include_graphics)
   list.render(bufnr, state.ns_text, lines, code_rows, cursor_row, opts)
   callout.render(bufnr, state.ns_text, lines, code_rows, cursor_row, opts)
   pipe_table.render(bufnr, state.ns_text, lines, code_rows, cursor_row, opts)
+  math_md.render(bufnr, state.ns_text, lines, code_rows, cursor_row, opts)
 
   st.last_cursor_row = cursor_row
 

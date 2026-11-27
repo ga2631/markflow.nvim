@@ -85,6 +85,10 @@ M.defaults = {
     },
   },
 
+  math = {
+    enabled = true, -- pure-Lua Unicode LaTeX renderer for $...$ and $$...$$
+  },
+
   toc = {
     sidebar = {
       width = 34,
