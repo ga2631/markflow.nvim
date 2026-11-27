@@ -1,0 +1,178 @@
+local M = {}
+
+---@class MarkFlowConfig
+M.defaults = {
+  enabled = true,
+  filetypes = { "markdown" },
+  render_modes = true, -- render in all modes; anti_conceal reveals cursor line
+  debounce_ms = 80,
+
+  anti_conceal = {
+    enabled = true,
+    above = 0,
+    below = 0,
+    ignore = {
+      code_background = true,
+      sign = true,
+      virtual_lines = false,
+    },
+  },
+
+  win_options = {
+    conceallevel = { default = 0, rendered = 2 },
+    concealcursor = { default = "", rendered = "" },
+  },
+
+  heading = {
+    enabled = true,
+    icons = { "▌ ", "▍ ", "▎ ", "▏ ", "▏ ", "▏ " },
+    width = "full",
+    border = { true, true, false, false, false, false },
+    above = "▄",
+    below = "▀",
+  },
+
+  pipe_table = {
+    enabled = true,
+    preset = "round",
+    cell = "padded",
+    border = {
+      top_left = "╭",
+      top_mid = "┬",
+      top_right = "╮",
+      mid_left = "├",
+      mid_mid = "┼",
+      mid_right = "┤",
+      bot_left = "╰",
+      bot_mid = "┴",
+      bot_right = "╯",
+      horizontal = "─",
+      vertical = "│",
+    },
+  },
+
+  code = {
+    enabled = true,
+    left_pad = 1,
+    language_pad = 1,
+    border = "thin",
+    inline_pad = 1,
+  },
+
+  checkbox = {
+    enabled = true,
+    unchecked = { icon = "☐ ", highlight = "MarkFlowCheckboxUnchecked" },
+    checked = { icon = "☑ ", highlight = "MarkFlowCheckboxChecked" },
+  },
+
+  bullet = {
+    enabled = true,
+    icons = { "●", "○", "◆", "◇" },
+    highlight = "MarkFlowBullet",
+  },
+
+  callout = {
+    enabled = true,
+    items = {
+      note = { raw = "[!NOTE]", rendered = "ℹ Note", highlight = "MarkFlowInfo" },
+      tip = { raw = "[!TIP]", rendered = "✦ Tip", highlight = "MarkFlowSuccess" },
+      important = { raw = "[!IMPORTANT]", rendered = "⚑ Important", highlight = "MarkFlowHint" },
+      warning = { raw = "[!WARNING]", rendered = "⚠ Warning", highlight = "MarkFlowWarn" },
+      caution = { raw = "[!CAUTION]", rendered = "✖ Caution", highlight = "MarkFlowError" },
+    },
+  },
+
+  toc = {
+    sidebar = {
+      width = 34,
+      min_width = 24,
+      max_width = 40,
+      position = "right", -- "right" | "left"
+      transparent = true,
+      guides = {
+        mid_item = "├╴",
+        last_item = "└╴",
+        nested_top = "│ ",
+        whitespace = "  ",
+      },
+      icon = "▎",
+    },
+    in_file = {
+      marker = "-",
+      start_comment = "<!-- markflow-toc-start -->",
+      end_comment = "<!-- markflow-toc-end -->",
+      max_level = 6,
+    },
+  },
+
+  graphics = {
+    enabled = true,
+    protocol = "kitty", -- "kitty" (native Ghostty/Kitty Unicode Placeholders U=1)
+    max_width_ratio = 0.9, -- fraction of window width
+    max_height_ratio = 0.55, -- fraction of window height
+    max_cols = 120,
+    max_rows = 30,
+    fallback_cell_px = { width = 9, height = 18 },
+    max_concurrent_jobs = 2,
+    viewport_margin = 40,
+    cache_dir = vim.fn.stdpath("cache") .. "/markflow",
+    max_cache_files = 200,
+  },
+
+  providers = {
+    mermaid = {
+      enabled = true,
+      cmd = nil, -- auto-detect: PATH "mmdc" -> stdpath("data")/markflow/node_modules/.bin/mmdc
+      theme = "dark", -- "dark" | "default" | "forest" | "neutral"
+      background = "transparent",
+      scale = 2,
+      debounce_ms = 500,
+      hide_on_cursor = false,
+      extra_args = {},
+    },
+    math = {
+      enabled = false, -- extensible skeleton for future LaTeX/Typst math rendering
+      cmd = nil,
+      theme = "dark",
+      scale = 2,
+    },
+  },
+
+  highlights = {
+    -- Vibrant GitHub Dark-harmonized palette (high contrast on transparent Ghostty background)
+    headings = {
+      { fg = "#FB7185", bg = "#3B121E" }, -- H1: Ruby Red
+      { fg = "#3FB950", bg = "#122D21" }, -- H2: Green
+      { fg = "#E3B341", bg = "#302612" }, -- H3: Gold
+      { fg = "#BC8CFF", bg = "#251C3A" }, -- H4: Purple
+      { fg = "#39C5CF", bg = "#132B30" }, -- H5: Cyan
+      { fg = "#58A6FF", bg = "#162B47" }, -- H6: Blue
+    },
+    code_bg = "#1B2028",
+    code_lang_fg = "#B1BAC4",
+    code_inline_fg = "#79C0FF",
+    code_inline_bg = "#21262D",
+    table_border_fg = "#484F58",
+    table_head_fg = "#E6EDF3",
+    toc_active_fg = "#FB7185",
+    toc_active_bg = "#3B121E",
+    toc_guide_fg = "#484F58",
+  },
+}
+
+---@type MarkFlowConfig
+M.options = vim.deepcopy(M.defaults)
+
+---@param user_opts? table
+---@return MarkFlowConfig
+function M.setup(user_opts)
+  M.options = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), user_opts or {})
+  return M.options
+end
+
+---@return MarkFlowConfig
+function M.get()
+  return M.options
+end
+
+return M

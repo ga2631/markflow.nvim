@@ -1,0 +1,5 @@
+.DS_Store
+*.log
+.luarc.json
+node_modules/
+.cache/

@@ -1,0 +1,51 @@
+*markflow.txt*  Standalone Markdown & Native Kitty Graphics Mermaid Renderer
+
+==============================================================================
+CONTENTS                                                   *markflow-contents*
+
+  1. Introduction ........................................ |markflow-intro|
+  2. Commands ............................................ |markflow-commands|
+  3. Configuration ....................................... |markflow-config|
+  4. Extending Providers (Math/LaTeX) .................... |markflow-providers|
+
+==============================================================================
+1. INTRODUCTION                                               *markflow-intro*
+
+markflow.nvim is a standalone Neovim (>= 0.10) Markdown renderer featuring
+GitHub Dark heading banners, rounded pipe tables, code blocks, callouts,
+checkboxes, nested bullets, anti-conceal, interactive ToC, and native Kitty
+Graphics Protocol inline Mermaid diagrams for Ghostty/Kitty.
+
+==============================================================================
+2. COMMANDS                                                *markflow-commands*
+
+:MarkFlowToggle        Toggle rendering globally.
+:MarkFlowEnable        Enable rendering.
+:MarkFlowDisable       Disable rendering and clear graphic placements.
+:MarkFlowRefresh       Clear graphic placements and re-render current buffer.
+:MarkFlowToc           Toggle transparent Table of Contents sidebar.
+:MarkFlowTocInsert     Insert or update in-file Markdown ToC.
+:MarkFlowInstall       Install @mermaid-js/mermaid-cli locally.
+:MarkFlowCacheInfo     Show diagram cache statistics.
+:MarkFlowCacheClear    Remove all cached diagram PNG files.
+
+==============================================================================
+3. CONFIGURATION                                             *markflow-config*
+
+Call `require("markflow").setup(opts)` with any overrides to `markflow.config`.
+Run `:checkhealth markflow` to inspect terminal capabilities and providers.
+
+==============================================================================
+4. EXTENDING PROVIDERS                                    *markflow-providers*
+
+Register a custom diagram or math provider via:
+>lua
+  require("markflow").register_provider({
+    name = "math",
+    detect = function(bufnr, lines) ... end,
+    fingerprint = function(opts) ... end,
+    render_async = function(block, out_png, opts, cb) ... end,
+    health = function() return { ok = true, message = "ready" } end,
+  })
+<
+vim:tw=78:ts=8:ft=help:norl:
