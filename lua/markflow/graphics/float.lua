@@ -62,31 +62,87 @@ local function pick_initial_index(items, cursor_row)
   return best_i
 end
 
+local function has_box_drawing(s)
+  for _, sym in ipairs({ "╭", "╮", "╰", "╯", "─", "│", "┆", "├", "┤", "┬", "┴", "┼" }) do
+    if s:find(sym, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
 local function highlight_diagram_buf(buf, lines)
   vim.api.nvim_buf_clear_namespace(buf, ns_float, 0, -1)
+  local bar = "│"
+  local bar_len = #bar
+  local sg_open = "╭─ "
+  local sg_dash = " ─"
+
   for idx, line in ipairs(lines) do
-    local row = idx - 1
-    -- Highlight subgraph titles
-    if line:find("╭─ ", 1, true) then
+    if #line > 0 then
+      local row = idx - 1
+      -- 1. Unified structure color for all borders, arrows, connectors, and secondary labels
       vim.api.nvim_buf_set_extmark(buf, ns_float, row, 0, {
         end_col = #line,
-        hl_group = "MarkFlowH1",
+        hl_group = "MarkFlowDiagramLine",
+        priority = 100,
       })
-    elseif line:find("▼", 1, true) or line:find("──▶", 1, true) or line:find("┄┄▶", 1, true) then
-      vim.api.nvim_buf_set_extmark(buf, ns_float, row, 0, {
-        end_col = #line,
-        hl_group = "MarkFlowH3",
-      })
-    elseif line:match("^%s*[│┆]%s*$") then
-      vim.api.nvim_buf_set_extmark(buf, ns_float, row, 0, {
-        end_col = #line,
-        hl_group = "MarkFlowH3",
-      })
-    elseif line:find("╭", 1, true) or line:find("╰", 1, true) then
-      vim.api.nvim_buf_set_extmark(buf, ns_float, row, 0, {
-        end_col = #line,
-        hl_group = "MarkFlowH6",
-      })
+
+      -- 2. Highlight subgraph titles inside `╭─ <title> ─`
+      local pos = 1
+      while true do
+        local s = line:find(sg_open, pos, true)
+        if not s then
+          break
+        end
+        local title_start = s + #sg_open
+        local e = line:find(sg_dash, title_start, true)
+        if e and e > title_start then
+          vim.api.nvim_buf_set_extmark(buf, ns_float, row, title_start - 1, {
+            end_col = e - 1,
+            hl_group = "MarkFlowDiagramText",
+            priority = 120,
+          })
+          pos = e + #sg_dash
+        else
+          pos = title_start
+        end
+      end
+
+      -- 3. Highlight main text strictly inside node/state boxes (`│ <text> │`)
+      --    (also handles boxes with left/right ports `┤ <text> ├`)
+      local walls = {}
+      local search_pos = 1
+      while search_pos <= #line do
+        local best_s, best_e
+        for _, wsym in ipairs({ "│", "├", "┤" }) do
+          local s, e = line:find(wsym, search_pos, true)
+          if s and (not best_s or s < best_s) then
+            best_s, best_e = s, e
+          end
+        end
+        if not best_s then
+          break
+        end
+        table.insert(walls, { s = best_s, e = best_e })
+        search_pos = best_e + 1
+      end
+
+      for i = 1, #walls - 1 do
+        local inner_s = walls[i].e + 1
+        local inner_e = walls[i + 1].s - 1
+        if inner_e >= inner_s then
+          local seg = line:sub(inner_s, inner_e)
+          local trimmed = vim.trim(seg)
+          if trimmed ~= "" and not has_box_drawing(trimmed) then
+            vim.api.nvim_buf_set_extmark(buf, ns_float, row, inner_s - 1, {
+              end_col = inner_e,
+              hl_group = "MarkFlowDiagramText",
+              priority = 120,
+            })
+          end
+        end
+      end
     end
   end
 end

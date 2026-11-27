@@ -43,9 +43,11 @@ function M.apply()
   vim.api.nvim_set_hl(0, "MarkFlowError", { fg = "#FB7185", bold = true })
   vim.api.nvim_set_hl(0, "MarkFlowQuote", { fg = "#8B949E" })
 
-  -- Graphics status & errors
+  -- Graphics status, errors & Unicode diagram viewer
   vim.api.nvim_set_hl(0, "MarkFlowGraphicStatus", { fg = "#8B949E", italic = true })
   vim.api.nvim_set_hl(0, "MarkFlowGraphicError", { fg = "#FB7185", italic = true })
+  vim.api.nvim_set_hl(0, "MarkFlowDiagramLine", { fg = "#58A6FF" })
+  vim.api.nvim_set_hl(0, "MarkFlowDiagramText", { fg = "#E6EDF3", bold = true })
 
   -- Transparent ToC sidebar (matches Ghostty glass blur)
   vim.api.nvim_set_hl(0, "MarkFlowTocNormal", { bg = "NONE" })
