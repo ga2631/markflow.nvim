@@ -165,6 +165,8 @@ M.defaults = {
     toc_active_fg = "#FB7185",
     toc_active_bg = "#3B121E",
     toc_guide_fg = "#484F58",
+    diagram_line_fg = "#FB7185",
+    diagram_text_fg = "#E6EDF3",
   },
 }
 
