@@ -159,14 +159,13 @@ sequenceDiagram
     assert_true(joined:find("Web", 1, true) ~= nil and joined:find("Client", 1, true) ~= nil)
   end)
 
-  it("renders flowchart true/false decision nodes as angled diamond boxes with both branches", function()
+  it("keeps main operational spine vertical and branches side/false path to the right for ID{...}", function()
     local src = [[
 flowchart TD
     A["Start"] --> B{Is valid?}
-    B -->|true| C["Accept"]
-    B -->|false| D["Reject"]
+    B -->|true| C["Continue Main"]
+    B -->|false| D["Return 400"]
     C --> E["Done"]
-    D --> E
 ]]
     local out = unicode.render(src, 100)
     local joined = table.concat(out, "\n")
@@ -174,9 +173,10 @@ flowchart TD
     assert_true(joined:find("╲", 1, true) ~= nil)
     assert_true(joined:find("‹", 1, true) ~= nil)
     assert_true(joined:find("›", 1, true) ~= nil)
-    assert_true(joined:find("┴", 1, true) ~= nil, "expected fork split connector")
-    assert_true(joined:find("┬", 1, true) ~= nil, "expected merge connector")
-    assert_true(joined:find("true", 1, true) ~= nil and joined:find("false", 1, true) ~= nil)
-    assert_true(joined:find("Accept", 1, true) ~= nil and joined:find("Reject", 1, true) ~= nil)
+    -- Side branch arrow (`── false ──▶`) appears on the same band as decision node, keeping main flow vertical
+    assert_true(joined:find("false ──▶", 1, true) ~= nil, "expected right side-branch arrow for false")
+    assert_true(joined:find("true", 1, true) ~= nil)
+    assert_true(joined:find("Continue Main", 1, true) ~= nil and joined:find("Return 400", 1, true) ~= nil)
+    assert_true(joined:find("Done", 1, true) ~= nil)
   end)
 end)

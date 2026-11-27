@@ -315,8 +315,8 @@ local function render_flowchart(raw_lines, max_width)
     end
   end
 
-  -- Helper to render a list of nodes vertically with connectors, including 2-way forks for
-  -- decision (true/false) nodes (`╭───┴───╮` splitting into left & right branches + optional merge).
+  -- Helper to render a list of nodes vertically along the main operational spine,
+  -- keeping conditional/side branches cleanly separated to the right of decision nodes (`›── label ──▶ [box]`).
   -- Returns lines, col_w, and a map `arrow_rows[1-indexed row] = true` for connector rows.
   local function render_node_column(ids)
     local in_col = {}
@@ -324,16 +324,26 @@ local function render_flowchart(raw_lines, max_width)
       in_col[id] = true
     end
 
-    local function outgoing_in_col(id)
+    local function all_outgoing(id)
       local list = {}
       local seen_to = {}
       for _, e in ipairs(edges) do
-        if e.from == id and in_col[e.to] and e.to ~= id and not seen_to[e.to] then
+        if e.from == id and e.to ~= id and not seen_to[e.to] then
           seen_to[e.to] = true
           table.insert(list, e)
         end
       end
       return list
+    end
+
+    local function count_outgoing(id)
+      local c = 0
+      for _, e in ipairs(edges) do
+        if e.from == id and e.to ~= id then
+          c = c + 1
+        end
+      end
+      return c
     end
 
     local function find_edge(from_id, to_id)
@@ -345,65 +355,85 @@ local function render_flowchart(raw_lines, max_width)
       return nil
     end
 
-    local function make_branch_width(id, edge)
-      local drawer = (nodes[id].shape == "decision") and draw_decision_box or draw_box
-      local _, bw = drawer(nodes[id].lines, 14)
-      if edge and edge.label and edge.label ~= "" then
-        for _, ll in ipairs(clean_label(edge.label)) do
-          bw = math.max(bw, disp_w(ll) + 4)
-        end
+    local function is_negative_label(lbl)
+      if not lbl then
+        return false
       end
-      return bw
+      local low = vim.trim(lbl):lower()
+      return low == "false" or low == "no" or low == "fail" or low == "error" or low == "invalid" or low == "reject"
     end
 
-    -- First pass: compute total column width (accounting for side-by-side forked branches)
-    local col_w = 20
-    local single_w = 20
-    local fork_gap = 4
+    local function is_positive_label(lbl)
+      if not lbl then
+        return false
+      end
+      local low = vim.trim(lbl):lower()
+      return low == "true" or low == "yes" or low == "ok" or low == "pass" or low == "valid" or low == "success"
+    end
+
+    -- Choose which outgoing edge stays on the main vertical spine and which branch(es) go to the right side.
+    local function split_main_and_side(id, outs, rendered_map)
+      if #outs < 2 then
+        return outs[1], {}
+      end
+      local main_idx = 1
+      local best_score = -1000
+      for i, e in ipairs(outs) do
+        local score = 0
+        if in_col[e.to] and not rendered_map[e.to] then
+          score = score + 20
+        end
+        if is_positive_label(e.label) then
+          score = score + 15
+        elseif is_negative_label(e.label) then
+          score = score - 15
+        end
+        if count_outgoing(e.to) > 0 then
+          score = score + 10
+        end
+        -- Slight tie-breaker favoring first declared branch
+        score = score - i * 0.1
+        if score > best_score then
+          best_score = score
+          main_idx = i
+        end
+      end
+      local sides = {}
+      for i, e in ipairs(outs) do
+        if i ~= main_idx then
+          table.insert(sides, e)
+        end
+      end
+      return outs[main_idx], sides
+    end
+
+    -- Compute uniform main-spine box width
+    local main_w = 20
     for _, id in ipairs(ids) do
       local drawer = (nodes[id].shape == "decision") and draw_decision_box or draw_box
       local _, bw = drawer(nodes[id].lines, 18)
-      single_w = math.max(single_w, bw)
-      col_w = math.max(col_w, bw)
-      local outs = outgoing_in_col(id)
-      if #outs >= 2 then
-        local lw = make_branch_width(outs[1].to, outs[1])
-        local rw = make_branch_width(outs[2].to, outs[2])
-        col_w = math.max(col_w, lw + fork_gap + rw)
-      elseif #outs == 1 and outs[1].label and outs[1].label ~= "" then
-        for _, ll in ipairs(clean_label(outs[1].label)) do
-          col_w = math.max(col_w, disp_w(ll) + 4)
+      main_w = math.max(main_w, bw)
+    end
+    for _, e in ipairs(edges) do
+      if in_col[e.from] and in_col[e.to] and e.label and e.label ~= "" then
+        for _, ll in ipairs(clean_label(e.label)) do
+          main_w = math.max(main_w, disp_w(ll) + 4)
         end
       end
-    end
-
-    local function draw_split_bar(left_cx, right_cx, center_cx, total_w, is_merge)
-      local chars = {}
-      for x = 1, total_w do
-        if x == left_cx then
-          chars[x] = is_merge and "╰" or "╭"
-        elseif x == right_cx then
-          chars[x] = is_merge and "╯" or "╮"
-        elseif x == center_cx then
-          chars[x] = is_merge and "┬" or "┴"
-        elseif x > left_cx and x < right_cx then
-          chars[x] = "─"
-        else
-          chars[x] = " "
-        end
-      end
-      return table.concat(chars)
-    end
-
-    local function draw_dual_line(left_str, left_w, right_str, right_w, gap, total_w)
-      local combined = center_str(left_str, left_w) .. string.rep(" ", gap) .. center_str(right_str, right_w)
-      return center_str(combined, total_w)
     end
 
     local out = {}
     local arrow_rows = {}
     local rendered = {}
-    local idx = 1
+    local total_w = main_w
+
+    local function push_line(text, is_arrow)
+      table.insert(out, text)
+      total_w = math.max(total_w, disp_w(text))
+      if is_arrow then
+        arrow_rows[#out] = true
+      end
+    end
 
     local function next_unrendered(start_idx)
       for k = start_idx, #ids do
@@ -414,146 +444,106 @@ local function render_flowchart(raw_lines, max_width)
       return nil
     end
 
-    while idx <= #ids do
-      local id = ids[idx]
+    -- Walk nodes following main spine first so side-branch leaf nodes stay off the main spine
+    local queue = {}
+    for _, id in ipairs(ids) do
+      table.insert(queue, id)
+    end
+
+    local idx = 1
+    while idx <= #queue do
+      local id = queue[idx]
       if not rendered[id] then
         rendered[id] = true
+        local outs = all_outgoing(id)
+        local main_edge, side_edges = split_main_and_side(id, outs, rendered)
+
+        -- Draw main node box (decision or normal)
         local drawer = (nodes[id].shape == "decision") and draw_decision_box or draw_box
-        local box_inner = math.min(col_w - 4, math.max(single_w - 4, 18))
-        local b = drawer(nodes[id].lines, box_inner)
-        for _, bl in ipairs(b) do
-          table.insert(out, center_str(bl, col_w))
-        end
+        local main_box = drawer(nodes[id].lines, main_w - 4)
 
-        -- Check for 2-way fork (e.g. true/false decision branches)
-        local outs = outgoing_in_col(id)
-        local fork_pair = nil
-        if #outs >= 2 and not rendered[outs[1].to] and not rendered[outs[2].to] then
-          fork_pair = { outs[1], outs[2] }
-        end
-
-        if fork_pair then
-          local e1, e2 = fork_pair[1], fork_pair[2]
-          local id1, id2 = e1.to, e2.to
-          rendered[id1] = true
-          rendered[id2] = true
-
-          local lw = make_branch_width(id1, e1)
-          local rw = make_branch_width(id2, e2)
-          local pair_w = lw + fork_gap + rw
-          local pad_left = math.floor((col_w - pair_w) / 2)
-          local left_cx = pad_left + math.floor((lw - 1) / 2) + 1
-          local right_cx = pad_left + lw + fork_gap + math.floor((rw - 1) / 2) + 1
-          local center_cx = math.floor((col_w - 1) / 2) + 1
-
-          -- Center stem down into horizontal split bar `╭────┴────╮`
-          local stem_row = string.rep(" ", math.max(0, center_cx - 1)) .. "│"
-          table.insert(out, pad_right(stem_row, col_w))
-          arrow_rows[#out] = true
-          table.insert(out, draw_split_bar(left_cx, right_cx, center_cx, col_w, false))
-          arrow_rows[#out] = true
-
-          local s1 = (e1.style == "dashed") and "┆" or "│"
-          local s2 = (e2.style == "dashed") and "┆" or "│"
-          local lbl1 = (e1.label and e1.label ~= "") and clean_label(e1.label) or {}
-          local lbl2 = (e2.label and e2.label ~= "") and clean_label(e2.label) or {}
-          local max_lbl = math.max(#lbl1, #lbl2)
-
-          if max_lbl > 0 then
-            table.insert(out, draw_dual_line(s1, lw, s2, rw, fork_gap, col_w))
-            arrow_rows[#out] = true
-            for li = 1, max_lbl do
-              table.insert(out, draw_dual_line(lbl1[li] or s1, lw, lbl2[li] or s2, rw, fork_gap, col_w))
-              arrow_rows[#out] = true
-            end
-            table.insert(out, draw_dual_line(s1, lw, s2, rw, fork_gap, col_w))
-            arrow_rows[#out] = true
+        if #side_edges > 0 then
+          -- Attach the primary side branch cleanly to the right of the decision box,
+          -- keeping the main operational flow straight down the left spine!
+          local se = side_edges[1]
+          local target_id = se.to
+          local dash = (se.style == "dashed") and "┄" or "─"
+          local lbl_text = (se.label and se.label ~= "") and table.concat(clean_label(se.label), " ") or ""
+          local connector
+          if lbl_text ~= "" then
+            connector = dash .. dash .. " " .. lbl_text .. " " .. dash .. dash .. "▶ "
           else
-            table.insert(out, draw_dual_line(s1, lw, s2, rw, fork_gap, col_w))
-            arrow_rows[#out] = true
+            connector = string.rep(dash, 5) .. "▶ "
           end
-          table.insert(out, draw_dual_line("▼", lw, "▼", rw, fork_gap, col_w))
-          arrow_rows[#out] = true
+          local conn_w = disp_w(connector)
 
-          -- Draw left & right branch target boxes side-by-side
-          local d1 = (nodes[id1].shape == "decision") and draw_decision_box or draw_box
-          local d2 = (nodes[id2].shape == "decision") and draw_decision_box or draw_box
-          local b1 = d1(nodes[id1].lines, lw - 4)
-          local b2 = d2(nodes[id2].lines, rw - 4)
-          local max_bh = math.max(#b1, #b2)
-          for bi = 1, max_bh do
-            local bl1 = pad_right(b1[bi] or "", lw)
-            local bl2 = pad_right(b2[bi] or "", rw)
-            table.insert(out, center_str(bl1 .. string.rep(" ", fork_gap) .. bl2, col_w))
+          local side_box
+          if in_col[target_id] and not rendered[target_id] and count_outgoing(target_id) == 0 then
+            -- Render leaf/terminal side branch as its own separate box to the right
+            rendered[target_id] = true
+            local s_drawer = (nodes[target_id].shape == "decision") and draw_decision_box or draw_box
+            side_box = s_drawer(nodes[target_id].lines, 14)
+          else
+            -- Non-leaf / loop-back / cross-subgraph target: show compact target reference box
+            local ref_prefix = rendered[target_id] and "↺ " or "↗ "
+            local ref_title = (nodes[target_id] and nodes[target_id].lines and nodes[target_id].lines[1]) or target_id
+            side_box = draw_box({ ref_prefix .. ref_title }, 14)
           end
 
-          -- If there is a next unrendered node, connect branches merging into it
-          local nxt = next_unrendered(idx + 1)
-          if nxt then
-            local m1 = find_edge(id1, nxt)
-            local m2 = find_edge(id2, nxt)
-            if m1 or m2 then
-              table.insert(out, draw_dual_line(m1 and "│" or " ", lw, m2 and "│" or " ", rw, fork_gap, col_w))
-              arrow_rows[#out] = true
-              if m1 and m2 then
-                table.insert(out, draw_split_bar(left_cx, right_cx, center_cx, col_w, true))
-                arrow_rows[#out] = true
-                local mstem = string.rep(" ", math.max(0, center_cx - 1)) .. "│"
-                table.insert(out, pad_right(mstem, col_w))
-                arrow_rows[#out] = true
-                local mhead = string.rep(" ", math.max(0, center_cx - 1)) .. "▼"
-                table.insert(out, pad_right(mhead, col_w))
-                arrow_rows[#out] = true
-              else
-                local active_cx = m1 and left_cx or right_cx
-                local merge_bar = {}
-                for x = 1, col_w do
-                  if x == active_cx then
-                    merge_bar[x] = m1 and "╰" or "╯"
-                  elseif x == center_cx then
-                    merge_bar[x] = m1 and "╮" or "╭"
-                  elseif (m1 and x > active_cx and x < center_cx) or (m2 and x > center_cx and x < active_cx) then
-                    merge_bar[x] = "─"
-                  else
-                    merge_bar[x] = " "
-                  end
-                end
-                table.insert(out, table.concat(merge_bar))
-                arrow_rows[#out] = true
-                local mhead = string.rep(" ", math.max(0, center_cx - 1)) .. "▼"
-                table.insert(out, pad_right(mhead, col_w))
-                arrow_rows[#out] = true
-              end
-            end
+          -- Vertically align main_box and side_box around their middle row
+          local main_mid = math.ceil(#main_box / 2)
+          local side_mid = math.ceil(#side_box / 2)
+          local top_shift_main = math.max(0, side_mid - main_mid)
+          local top_shift_side = math.max(0, main_mid - side_mid)
+          local block_h = math.max(#main_box + top_shift_main, #side_box + top_shift_side)
+          local join_row = math.max(main_mid, side_mid)
+
+          for r = 1, block_h do
+            local ml = main_box[r - top_shift_main] or ""
+            local sl = side_box[r - top_shift_side] or ""
+            local mid_str = (r == join_row) and connector or string.rep(" ", conn_w)
+            push_line(pad_right(ml, main_w) .. mid_str .. sl, false)
           end
         else
-          -- Standard sequential vertical arrow to next unrendered node
-          local nxt = next_unrendered(idx + 1)
-          if nxt then
-            local edge_info = find_edge(id, nxt)
-            local stem = (edge_info and edge_info.style == "dashed") and "┆" or "│"
-            if edge_info and edge_info.label and edge_info.label ~= "" then
-              local lbl_lines = clean_label(edge_info.label)
-              table.insert(out, center_str(stem, col_w))
-              arrow_rows[#out] = true
-              for _, ll in ipairs(lbl_lines) do
-                table.insert(out, center_str(ll, col_w))
-                arrow_rows[#out] = true
-              end
-              table.insert(out, center_str(stem, col_w))
-              arrow_rows[#out] = true
-            else
-              table.insert(out, center_str(stem, col_w))
-              arrow_rows[#out] = true
-            end
-            table.insert(out, center_str("▼", col_w))
-            arrow_rows[#out] = true
+          for _, bl in ipairs(main_box) do
+            push_line(pad_right(bl, main_w), false)
           end
+        end
+
+        -- Determine next node on main vertical spine
+        local next_main = nil
+        if main_edge and in_col[main_edge.to] and not rendered[main_edge.to] then
+          next_main = main_edge.to
+          -- Ensure next_main is processed immediately next on the main spine
+          table.insert(queue, idx + 1, next_main)
+        else
+          next_main = next_unrendered(idx + 1)
+        end
+
+        if next_main then
+          local edge_info = find_edge(id, next_main) or (main_edge and main_edge.to == next_main and main_edge or nil)
+          local stem = (edge_info and edge_info.style == "dashed") and "┆" or "│"
+          if edge_info and edge_info.label and edge_info.label ~= "" then
+            local lbl_lines = clean_label(edge_info.label)
+            push_line(center_str(stem, main_w), true)
+            for _, ll in ipairs(lbl_lines) do
+              push_line(center_str(ll, main_w), true)
+            end
+            push_line(center_str(stem, main_w), true)
+          else
+            push_line(center_str(stem, main_w), true)
+          end
+          push_line(center_str("▼", main_w), true)
         end
       end
       idx = idx + 1
     end
-    return out, col_w, arrow_rows
+
+    -- Pad all lines to uniform total_w for clean subgraph framing
+    for i, l in ipairs(out) do
+      out[i] = pad_right(l, total_w)
+    end
+    return out, total_w, arrow_rows
   end
 
   local spans = {} -- { row (1-indexed), col_start (0-indexed byte), col_end (exclusive byte), hl }
