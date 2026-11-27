@@ -47,6 +47,8 @@ function M.apply()
   vim.api.nvim_set_hl(0, "MarkFlowGraphicStatus", { fg = "#8B949E", italic = true })
   vim.api.nvim_set_hl(0, "MarkFlowGraphicError", { fg = "#FB7185", italic = true })
   vim.api.nvim_set_hl(0, "MarkFlowDiagramLine", { fg = hl.diagram_line_fg or "#FB7185" })
+  vim.api.nvim_set_hl(0, "MarkFlowDiagramSecondary", { fg = hl.diagram_secondary_fg or "#8B949E" })
+  vim.api.nvim_set_hl(0, "MarkFlowDiagramInnerArrow", { fg = hl.diagram_inner_arrow_fg or "#E6EDF3" })
   vim.api.nvim_set_hl(0, "MarkFlowDiagramText", { fg = hl.diagram_text_fg or "#E6EDF3", bold = true })
 
   -- Transparent ToC sidebar (matches Ghostty glass blur)

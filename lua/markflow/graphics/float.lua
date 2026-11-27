@@ -71,10 +71,8 @@ local function has_box_drawing(s)
   return false
 end
 
-local function highlight_diagram_buf(buf, lines)
+local function highlight_diagram_buf(buf, lines, extra_spans, left_pad_bytes, top_pad_rows)
   vim.api.nvim_buf_clear_namespace(buf, ns_float, 0, -1)
-  local bar = "│"
-  local bar_len = #bar
   local sg_open = "╭─ "
   local sg_dash = " ─"
 
@@ -145,6 +143,26 @@ local function highlight_diagram_buf(buf, lines)
       end
     end
   end
+
+  -- 4. Apply explicit structural spans from renderer (e.g. intra-subgraph white arrows,
+  --    inter-subgraph secondary arrows, sequence message labels)
+  local pad_b = left_pad_bytes or 0
+  local pad_r = top_pad_rows or 0
+  for _, sp in ipairs(extra_spans or {}) do
+    local row = (sp.row - 1) + pad_r
+    local line = lines[row + 1]
+    if line then
+      local cs = math.max(0, math.min(#line, sp.col_start + pad_b))
+      local ce = math.max(cs, math.min(#line, sp.col_end + pad_b))
+      if ce > cs then
+        vim.api.nvim_buf_set_extmark(buf, ns_float, row, cs, {
+          end_col = ce,
+          hl_group = sp.hl,
+          priority = 130,
+        })
+      end
+    end
+  end
 end
 
 local function render_current()
@@ -163,7 +181,8 @@ local function render_current()
   local max_w = math.max(60, math.floor(vim.o.columns * 0.92) - 4)
   local max_h = math.max(12, math.floor(vim.o.lines * 0.86) - 4)
 
-  local diagram_lines = mermaid_unicode.render(item.block.source, max_w)
+  local rendered = mermaid_unicode.render_rich(item.block.source, max_w)
+  local diagram_lines = rendered.lines
   local padded = { "" }
   local content_w = 56
   for _, l in ipairs(diagram_lines) do
@@ -198,7 +217,7 @@ local function render_current()
   vim.bo[float_state.buf].modifiable = true
   vim.api.nvim_buf_set_lines(float_state.buf, 0, -1, false, padded)
   vim.bo[float_state.buf].modifiable = false
-  highlight_diagram_buf(float_state.buf, padded)
+  highlight_diagram_buf(float_state.buf, padded, rendered.spans, 2, 1)
   pcall(vim.api.nvim_win_set_cursor, float_state.win, { 1, 0 })
 end
 

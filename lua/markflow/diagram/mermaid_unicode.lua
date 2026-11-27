@@ -143,9 +143,13 @@ local function parse_node_token(token)
 end
 
 ---Render flowchart / graph diagrams.
+---Returns lines and optional highlight spans:
+---  - Arrows with labels render as: `│` / `label` / `│` / `▼`
+---  - When subgraphs exist: intra-subgraph arrows use `MarkFlowDiagramInnerArrow` (white),
+---    inter-subgraph arrows use `MarkFlowDiagramSecondary` (secondary color).
 ---@param raw_lines string[]
 ---@param max_width integer
----@return string[]
+---@return string[] lines, table[] spans
 local function render_flowchart(raw_lines, max_width)
   local nodes = {} -- id -> { id, lines, subgraph }
   local node_order = {}
@@ -206,17 +210,21 @@ local function render_flowchart(raw_lines, max_width)
     elseif line == "end" then
       cur_sub = nil
     else
-      -- Check if line contains arrows (--> / -.-> / ==> / ---)
-      local has_arrow = line:find("%-%->") or line:find("%-%.%->") or line:find("==>") or line:find("%-%-%s")
+      -- Check if line contains arrows (--> / -.-> / ==> / -- text --> / -. text .->)
+      local has_arrow = line:find("%-%->") or line:find("%-%.%->") or line:find("==>") or line:find("%.%->")
       if has_arrow then
+        -- Normalize inline label forms `-- text -->` and `-. text .->` to `-->|text|` / `-.->|text|`
+        local norm = line:gsub("%s+%-%-%s+([^%-][^>]-)%s+%-%->", " -->| %1 |")
+        norm = norm:gsub("%s+%-%.%s+(.-)%s+%.%->", " -.->| %1 |")
+
         -- Tokenize chained arrows: A --> B --> C, A -.-> B, A -->|lbl| B
         local parts = {}
         local arrows = {}
         local pos = 1
-        while pos <= #line do
-          local s1, e1 = line:find("%-%.%->", pos)
-          local s2, e2 = line:find("%-%->", pos)
-          local s3, e3 = line:find("==>", pos)
+        while pos <= #norm do
+          local s1, e1 = norm:find("%-%.%->", pos)
+          local s2, e2 = norm:find("%-%->", pos)
+          local s3, e3 = norm:find("==>", pos)
           local best_s, best_e, style
           for _, cand in ipairs({
             { s1, e1, "dashed" },
@@ -228,11 +236,11 @@ local function render_flowchart(raw_lines, max_width)
             end
           end
           if not best_s then
-            table.insert(parts, vim.trim(line:sub(pos)))
+            table.insert(parts, vim.trim(norm:sub(pos)))
             break
           end
-          table.insert(parts, vim.trim(line:sub(pos, best_s - 1)))
-          local after = line:sub(best_e + 1)
+          table.insert(parts, vim.trim(norm:sub(pos, best_s - 1)))
+          local after = norm:sub(best_e + 1)
           local lbl, lbl_end = after:match("^%s*|([^|]*)|()")
           if lbl then
             table.insert(arrows, { style = style, label = vim.trim(lbl) })
@@ -266,17 +274,25 @@ local function render_flowchart(raw_lines, max_width)
     end
   end
 
-  -- Helper to render a list of nodes vertically with connectors
+  -- Helper to render a list of nodes vertically with connectors.
+  -- Returns lines, col_w, and a map `arrow_rows[1-indexed row] = true` for connector rows.
   local function render_node_column(ids)
     local col_w = 20
-    local boxes = {}
     for _, id in ipairs(ids) do
-      local b, bw = draw_box(nodes[id].lines, 18)
-      boxes[id] = b
+      local _, bw = draw_box(nodes[id].lines, 18)
       col_w = math.max(col_w, bw)
     end
-    -- Re-draw with uniform width for crisp vertical alignment
+    for i = 1, #ids - 1 do
+      local id, next_id = ids[i], ids[i + 1]
+      for _, e in ipairs(edges) do
+        if e.from == id and e.to == next_id and e.label and e.label ~= "" then
+          col_w = math.max(col_w, disp_w(e.label) + 4)
+        end
+      end
+    end
+
     local out = {}
+    local arrow_rows = {}
     for i, id in ipairs(ids) do
       local b = draw_box(nodes[id].lines, col_w - 4)
       for _, bl in ipairs(b) do
@@ -293,43 +309,92 @@ local function render_flowchart(raw_lines, max_width)
         end
         local stem = (edge_info and edge_info.style == "dashed") and "┆" or "│"
         if edge_info and edge_info.label and edge_info.label ~= "" then
-          table.insert(out, center_str(stem .. " " .. edge_info.label, col_w))
+          -- Put label cleanly on its own line between two stems (top & bottom)
+          table.insert(out, center_str(stem, col_w))
+          arrow_rows[#out] = true
+          table.insert(out, center_str(edge_info.label, col_w))
+          arrow_rows[#out] = true
+          table.insert(out, center_str(stem, col_w))
+          arrow_rows[#out] = true
         else
           table.insert(out, center_str(stem, col_w))
+          arrow_rows[#out] = true
         end
         table.insert(out, center_str("▼", col_w))
+        arrow_rows[#out] = true
       end
     end
-    return out, col_w
+    return out, col_w, arrow_rows
   end
+
+  local spans = {} -- { row (1-indexed), col_start (0-indexed byte), col_end (exclusive byte), hl }
 
   -- Case 1: Diagram has subgraphs
   if #subgraphs > 0 then
-    -- Check if there are cross-subgraph edges
     local cross_edges = 0
+    local cross_between = {} -- "i:j" -> edge
+    local sg_index = {}
+    for i, sg in ipairs(subgraphs) do
+      sg_index[sg] = i
+    end
     for _, e in ipairs(edges) do
       local sf = nodes[e.from] and nodes[e.from].subgraph
       local st = nodes[e.to] and nodes[e.to].subgraph
       if sf and st and sf ~= st then
         cross_edges = cross_edges + 1
+        local key = tostring(sg_index[sf]) .. ":" .. tostring(sg_index[st])
+        if not cross_between[key] or (e.label and e.label ~= "") then
+          cross_between[key] = e
+        end
       end
     end
 
     local rendered_subs = {}
     local total_side_w = 0
     for _, sg in ipairs(subgraphs) do
-      local col_lines = render_node_column(sg.nodes)
+      local col_lines, _, arrow_rows = render_node_column(sg.nodes)
       local frame_lines, fw = draw_frame(sg.title, col_lines)
-      table.insert(rendered_subs, { lines = frame_lines, width = fw, sg = sg })
+      table.insert(rendered_subs, { lines = frame_lines, width = fw, sg = sg, arrow_rows = arrow_rows })
       total_side_w = total_side_w + fw + 3
+    end
+
+    -- Helper to record white intra-subgraph arrow spans (strictly inside outer `│ ... │` frame walls)
+    local bar_bytes = #"│"
+    local function add_inner_arrow_span(row_idx, line, byte_offset, frame_line)
+      local inner_start = byte_offset + bar_bytes
+      local inner_end = byte_offset + #frame_line - bar_bytes
+      if inner_end > inner_start then
+        table.insert(spans, {
+          row = row_idx,
+          col_start = inner_start,
+          col_end = inner_end,
+          hl = "MarkFlowDiagramInnerArrow",
+        })
+      end
     end
 
     -- If 2 independent subgraphs (e.g. BEFORE vs AFTER) fit side-by-side, place horizontally!
     if #rendered_subs == 2 and cross_edges == 0 and total_side_w <= (max_width or 140) then
-      return side_by_side(rendered_subs[1].lines, rendered_subs[2].lines, 3)
+      local left_rs, right_rs = rendered_subs[1], rendered_subs[2]
+      local out = side_by_side(left_rs.lines, right_rs.lines, 3)
+      local lw = left_rs.width
+      for row_idx = 1, #out do
+        -- frame line index `row_idx` corresponds to child line `row_idx - 1`
+        local child_idx = row_idx - 1
+        if left_rs.arrow_rows[child_idx] and left_rs.lines[row_idx] then
+          add_inner_arrow_span(row_idx, out[row_idx], 0, left_rs.lines[row_idx])
+        end
+        if right_rs.arrow_rows[child_idx] and right_rs.lines[row_idx] then
+          local left_str = left_rs.lines[row_idx] or ""
+          local pad_len = math.max(0, lw - disp_w(left_str))
+          local right_byte_offset = #left_str + pad_len + 3
+          add_inner_arrow_span(row_idx, out[row_idx], right_byte_offset, right_rs.lines[row_idx])
+        end
+      end
+      return out, spans
     end
 
-    -- Otherwise stack subgraphs top-to-bottom with connecting arrows
+    -- Otherwise stack subgraphs top-to-bottom with secondary-colored connecting arrows
     local max_fw = 0
     for _, rs in ipairs(rendered_subs) do
       max_fw = math.max(max_fw, rs.width)
@@ -337,24 +402,45 @@ local function render_flowchart(raw_lines, max_width)
 
     local out = {}
     for i, rs in ipairs(rendered_subs) do
-      for _, l in ipairs(rs.lines) do
+      for fl_idx, l in ipairs(rs.lines) do
         table.insert(out, l)
+        if rs.arrow_rows[fl_idx - 1] then
+          add_inner_arrow_span(#out, l, 0, l)
+        end
       end
       if i < #rendered_subs then
         if cross_edges > 0 then
-          table.insert(out, center_str("│", math.min(max_fw, rs.width)))
-          table.insert(out, center_str("▼", math.min(max_fw, rs.width)))
+          local w = math.min(max_fw, rs.width)
+          local ce = cross_between[tostring(i) .. ":" .. tostring(i + 1)]
+          local stem = (ce and ce.style == "dashed") and "┆" or "│"
+          local function push_secondary(text)
+            table.insert(out, text)
+            table.insert(spans, {
+              row = #out,
+              col_start = 0,
+              col_end = #text,
+              hl = "MarkFlowDiagramSecondary",
+            })
+          end
+          if ce and ce.label and ce.label ~= "" then
+            push_secondary(center_str(stem, w))
+            push_secondary(center_str(ce.label, w))
+            push_secondary(center_str(stem, w))
+          else
+            push_secondary(center_str(stem, w))
+          end
+          push_secondary(center_str("▼", w))
         else
           table.insert(out, "")
         end
       end
     end
-    return out
+    return out, spans
   end
 
   -- Case 2: Flat flowchart (no subgraphs)
   local out = render_node_column(node_order)
-  return out
+  return out, spans
 end
 
 ---Render stateDiagram / stateDiagram-v2 as a connected Unicode graph:
@@ -674,31 +760,389 @@ local function render_state_diagram(raw_lines)
   return out
 end
 
----Render sequenceDiagram.
+---Render sequenceDiagram as a full UML Unicode lifeline diagram:
+---  - Top & bottom participant boxes connected by vertical lifelines (│)
+---  - Solid (───▶ / ◀───) & dashed (┄┄┄▶ / ◀┄┄┄) arrows with centered message labels
+---  - Self-calls (├───╮ / │ msg / ◀───╯)
+---  - Notes (Note over / right of / left of) and block frames (loop / alt / else / opt / end)
 ---@param raw_lines string[]
----@return string[]
+---@return string[] lines, table[] spans
 local function render_sequence_diagram(raw_lines)
-  local out = {}
+  local participants = {} -- list of { id, label }
+  local p_idx = {} -- id -> 1-indexed
+  local events = {} -- { kind = "msg"|"note"|"block_start"|"block_mid"|"block_end", ... }
+
+  local function ensure_participant(id, label)
+    if not p_idx[id] then
+      table.insert(participants, { id = id, label = label or id })
+      p_idx[id] = #participants
+    elseif label and label ~= "" then
+      participants[p_idx[id]].label = label
+    end
+  end
+
   for idx = 2, #raw_lines do
     local line = vim.trim(raw_lines[idx])
-    if line ~= "" and not line:match("^%%%%") then
-      local src, arrow, dst, msg = line:match("^([%w_]+)%s*(%-+>>?%-?)%s*([%w_]+)%s*:%s*(.*)$")
-      if src and dst then
-        local sym = arrow:find("%-%-") and " ┄┄▶ " or " ──▶ "
-        table.insert(out, string.format("  [%s]%s[%s]  : %s", src, sym, dst, vim.trim(msg)))
-      elseif not line:match("^participant%s+") and not line:match("^actor%s+") then
-        table.insert(out, "  " .. line)
+    if line == "" or line:match("^%%%%") or line:match("^autonumber$") or line:match("^activate%s+") or line:match("^deactivate%s+") then
+      -- skip comments/directives
+    elseif line:match("^participant%s+") or line:match("^actor%s+") then
+      local rest = line:gsub("^%a+%s+", "")
+      local id, alias = rest:match("^([%w_%-]+)%s+as%s+(.+)$")
+      if id then
+        ensure_participant(id, vim.trim(alias))
+      else
+        local bare = rest:match("^([%w_%-]+)")
+        if bare then
+          ensure_participant(bare, bare)
+        end
+      end
+    elseif line:match("^[Nn]ote%s+") then
+      local pos_kind, target, text = line:match("^[Nn]ote%s+(over)%s+([^:]+):%s*(.*)$")
+      if not pos_kind then
+        pos_kind, target, text = line:match("^[Nn]ote%s+(right of)%s+([^:]+):%s*(.*)$")
+      end
+      if not pos_kind then
+        pos_kind, target, text = line:match("^[Nn]ote%s+(left of)%s+([^:]+):%s*(.*)$")
+      end
+      if pos_kind and target then
+        local targets = {}
+        for t in (target .. ","):gmatch("([^,]+),") do
+          local tid = vim.trim(t)
+          if tid ~= "" then
+            ensure_participant(tid)
+            table.insert(targets, tid)
+          end
+        end
+        if #targets > 0 then
+          table.insert(events, {
+            kind = "note",
+            pos = pos_kind,
+            from = targets[1],
+            to = targets[#targets],
+            text = vim.trim(text or ""),
+          })
+        end
+      end
+    elseif line == "end" then
+      table.insert(events, { kind = "block_end" })
+    else
+      local kw, rest = line:match("^(%a+)%s*(.*)$")
+      if kw == "loop" or kw == "alt" or kw == "opt" or kw == "par" or kw == "critical" or kw == "break" then
+        table.insert(events, { kind = "block_start", kw = kw, title = vim.trim(rest or "") })
+      elseif kw == "else" or kw == "and" then
+        table.insert(events, { kind = "block_mid", kw = kw, title = vim.trim(rest or "") })
+      else
+        -- Message arrows: -->>, ->>, -->, ->, --), -), --x, -x (with optional +/- activation)
+        local src, arrow, dst, msg
+        for _, sym in ipairs({ "-->>", "->>", "-->", "->", "--)", "-)", "--x", "-x" }) do
+          local s, e = line:find(sym, 1, true)
+          if s then
+            local left = vim.trim(line:sub(1, s - 1))
+            local right = line:sub(e + 1):gsub("^[%+%-]", "")
+            local d, m = right:match("^%s*([%w_%-]+)%s*:%s*(.*)$")
+            if left:match("^[%w_%-]+$") and d then
+              src, arrow, dst, msg = left, sym, d, m
+              break
+            end
+          end
+        end
+        if src and dst then
+          ensure_participant(src)
+          ensure_participant(dst)
+          local dashed = arrow:sub(1, 2) == "--"
+          table.insert(events, {
+            kind = "msg",
+            from = src,
+            to = dst,
+            dashed = dashed,
+            msg = vim.trim(msg or ""),
+          })
+        end
       end
     end
   end
-  return draw_frame("sequenceDiagram", #out > 0 and out or raw_lines)
+
+  if #participants == 0 then
+    return draw_frame("sequenceDiagram", raw_lines), {}
+  end
+
+  -- 1. Compute box widths & inter-column gaps based on participant labels and message widths
+  local n = #participants
+  local box_w = {}
+  for i, p in ipairs(participants) do
+    box_w[i] = math.max(10, disp_w(p.label) + 4)
+  end
+
+  local gap = {} -- gap[i] = center-to-center distance between participant i and i+1
+  for i = 1, n - 1 do
+    gap[i] = math.max(16, math.ceil(box_w[i] / 2) + math.ceil(box_w[i + 1] / 2) + 4)
+  end
+
+  for _, ev in ipairs(events) do
+    if ev.kind == "msg" and ev.from ~= ev.to then
+      local fi, ti = p_idx[ev.from], p_idx[ev.to]
+      local a, b = math.min(fi, ti), math.max(fi, ti)
+      local span = b - a
+      local needed = disp_w(ev.msg) + 6
+      local current = 0
+      for k = a, b - 1 do
+        current = current + gap[k]
+      end
+      if needed > current then
+        local extra = math.ceil((needed - current) / span)
+        for k = a, b - 1 do
+          gap[k] = gap[k] + extra
+        end
+      end
+    end
+  end
+
+  -- Center x-coordinate of each participant lifeline (1-indexed)
+  local col_x = {}
+  col_x[1] = math.floor(box_w[1] / 2) + 2
+  for i = 2, n do
+    col_x[i] = col_x[i - 1] + gap[i - 1]
+  end
+
+  -- 2D sparse grid helpers
+  local grid = {}
+  local max_x = col_x[n] + math.ceil(box_w[n] / 2) + 2
+  local function set_cell(y, x, ch)
+    if y < 1 or x < 1 then
+      return
+    end
+    grid[y] = grid[y] or {}
+    grid[y][x] = ch
+    if x > max_x then
+      max_x = x
+    end
+  end
+  local function get_cell(y, x)
+    return grid[y] and grid[y][x] or nil
+  end
+  local function put_text(y, x, str)
+    local cx = x
+    for _, ch in ipairs(vim.fn.split(str, "\\zs")) do
+      local w = disp_w(ch)
+      set_cell(y, cx, ch)
+      for k = 1, w - 1 do
+        set_cell(y, cx + k, "")
+      end
+      cx = cx + math.max(1, w)
+    end
+    return cx
+  end
+  local function draw_lifelines(y)
+    for i = 1, n do
+      if not get_cell(y, col_x[i]) then
+        set_cell(y, col_x[i], "│")
+      end
+    end
+  end
+  local function draw_pbox(top_y, connect_dir)
+    for i, p in ipairs(participants) do
+      local w = box_w[i]
+      local left = col_x[i] - math.floor(w / 2)
+      local right = left + w - 1
+      set_cell(top_y, left, "╭")
+      for x = left + 1, right - 1 do
+        set_cell(top_y, x, (connect_dir == "up" and x == col_x[i]) and "┴" or "─")
+      end
+      set_cell(top_y, right, "╮")
+
+      set_cell(top_y + 1, left, "│")
+      put_text(top_y + 1, left + 2, center_str(p.label, w - 4))
+      set_cell(top_y + 1, right, "│")
+
+      set_cell(top_y + 2, left, "╰")
+      for x = left + 1, right - 1 do
+        set_cell(top_y + 2, x, (connect_dir == "down" and x == col_x[i]) and "┬" or "─")
+      end
+      set_cell(top_y + 2, right, "╯")
+    end
+  end
+
+  -- 2. Render top participant boxes
+  draw_pbox(1, "down")
+  local y = 4
+  draw_lifelines(y)
+  y = y + 1
+
+  local label_rows = {} -- row -> true (highlight message labels in white/text)
+  local left_edge = math.max(1, col_x[1] - math.floor(box_w[1] / 2))
+  local right_edge = col_x[n] + math.ceil(box_w[n] / 2)
+
+  -- 3. Render sequence events
+  for _, ev in ipairs(events) do
+    if ev.kind == "msg" then
+      local fi, ti = p_idx[ev.from], p_idx[ev.to]
+      if fi == ti then
+        -- Self-message loop
+        local cx = col_x[fi]
+        draw_lifelines(y)
+        draw_lifelines(y + 1)
+        draw_lifelines(y + 2)
+        local loop_w = 4
+        set_cell(y, cx, "├")
+        for x = cx + 1, cx + loop_w - 1 do
+          set_cell(y, x, ev.dashed and "┄" or "─")
+        end
+        set_cell(y, cx + loop_w, "╮")
+        set_cell(y + 1, cx + loop_w, "│")
+        if ev.msg ~= "" then
+          put_text(y + 1, cx + loop_w + 2, ev.msg)
+          label_rows[y + 1] = { start_x = cx + loop_w + 2, text = ev.msg }
+        end
+        set_cell(y + 2, cx, "│")
+        set_cell(y + 2, cx + 1, "◀")
+        for x = cx + 2, cx + loop_w - 1 do
+          set_cell(y + 2, x, ev.dashed and "┄" or "─")
+        end
+        set_cell(y + 2, cx + loop_w, "╯")
+        y = y + 3
+        draw_lifelines(y)
+        y = y + 1
+      else
+        local x1, x2 = col_x[fi], col_x[ti]
+        local lo, hi = math.min(x1, x2), math.max(x1, x2)
+        -- Row 1: message label centered above arrow
+        draw_lifelines(y)
+        if ev.msg ~= "" then
+          local mw = disp_w(ev.msg)
+          local start_x = math.max(lo + 2, math.floor((lo + hi - mw) / 2))
+          put_text(y, start_x, ev.msg)
+          label_rows[y] = { start_x = start_x, text = ev.msg }
+        end
+        y = y + 1
+        -- Row 2: horizontal arrow
+        draw_lifelines(y)
+        local dash = ev.dashed and "┄" or "─"
+        if x1 < x2 then
+          set_cell(y, x1, "├")
+          for x = x1 + 1, x2 - 2 do
+            set_cell(y, x, dash)
+          end
+          set_cell(y, x2 - 1, "▶")
+          set_cell(y, x2, "┤")
+        else
+          set_cell(y, x2, "├")
+          set_cell(y, x2 + 1, "◀")
+          for x = x2 + 2, x1 - 1 do
+            set_cell(y, x, dash)
+          end
+          set_cell(y, x1, "┤")
+        end
+        y = y + 1
+        draw_lifelines(y)
+        y = y + 1
+      end
+    elseif ev.kind == "note" then
+      local a = math.min(p_idx[ev.from], p_idx[ev.to])
+      local b = math.max(p_idx[ev.from], p_idx[ev.to])
+      local nw = math.max(12, disp_w(ev.text) + 4)
+      local nx
+      if ev.pos == "right of" then
+        nx = col_x[b] + 2
+      elseif ev.pos == "left of" then
+        nx = math.max(1, col_x[a] - nw - 1)
+      else
+        nx = math.max(1, math.floor((col_x[a] + col_x[b]) / 2 - nw / 2))
+      end
+      draw_lifelines(y)
+      draw_lifelines(y + 1)
+      draw_lifelines(y + 2)
+      set_cell(y, nx, "╭")
+      for x = nx + 1, nx + nw - 2 do
+        set_cell(y, x, "─")
+      end
+      set_cell(y, nx + nw - 1, "╮")
+      set_cell(y + 1, nx, "│")
+      put_text(y + 1, nx + 2, center_str(ev.text, nw - 4))
+      set_cell(y + 1, nx + nw - 1, "│")
+      set_cell(y + 2, nx, "╰")
+      for x = nx + 1, nx + nw - 2 do
+        set_cell(y + 2, x, "─")
+      end
+      set_cell(y + 2, nx + nw - 1, "╯")
+      y = y + 3
+      draw_lifelines(y)
+      y = y + 1
+    elseif ev.kind == "block_start" then
+      local hdr = "╭─ [" .. ev.kw .. "]" .. (ev.title ~= "" and (" " .. ev.title .. " ") or " ")
+      put_text(y, left_edge, hdr)
+      local hx = left_edge + disp_w(hdr)
+      for x = hx, right_edge - 1 do
+        set_cell(y, x, "─")
+      end
+      set_cell(y, math.max(hx, right_edge), "╮")
+      y = y + 1
+      draw_lifelines(y)
+      y = y + 1
+    elseif ev.kind == "block_mid" then
+      local hdr = "├─ [" .. ev.kw .. "]" .. (ev.title ~= "" and (" " .. ev.title .. " ") or " ")
+      put_text(y, left_edge, hdr)
+      local hx = left_edge + disp_w(hdr)
+      for x = hx, right_edge - 1 do
+        set_cell(y, x, "─")
+      end
+      set_cell(y, math.max(hx, right_edge), "┤")
+      y = y + 1
+      draw_lifelines(y)
+      y = y + 1
+    elseif ev.kind == "block_end" then
+      set_cell(y, left_edge, "╰")
+      for x = left_edge + 1, right_edge - 1 do
+        set_cell(y, x, "─")
+      end
+      set_cell(y, right_edge, "╯")
+      y = y + 1
+      draw_lifelines(y)
+      y = y + 1
+    end
+  end
+
+  -- 4. Bottom participant boxes
+  draw_pbox(y, "up")
+  local total_h = y + 2
+
+  -- Flatten 2D grid to lines + collect message label highlight spans
+  local out = {}
+  local spans = {}
+  for row = 1, total_h do
+    local row_chars = {}
+    for x = 1, max_x do
+      local ch = get_cell(row, x)
+      if ch == nil then
+        table.insert(row_chars, " ")
+      elseif ch ~= "" then
+        table.insert(row_chars, ch)
+      end
+    end
+    local line = table.concat(row_chars):gsub("%s+$", "")
+    table.insert(out, line)
+
+    local lbl = label_rows[row]
+    if lbl and lbl.text ~= "" then
+      local s, e = line:find(lbl.text, 1, true)
+      if s and e then
+        table.insert(spans, {
+          row = row,
+          col_start = s - 1,
+          col_end = e,
+          hl = "MarkFlowDiagramText",
+        })
+      end
+    end
+  end
+
+  return out, spans
 end
 
----Render any Mermaid diagram source into crisp Unicode box-drawing lines.
+---Render any Mermaid diagram source into crisp Unicode box-drawing lines + optional highlight spans.
 ---@param source string
 ---@param max_width? integer
----@return string[]
-function M.render(source, max_width)
+---@return { lines: string[], spans: table[] }
+function M.render_rich(source, max_width)
   local raw_lines = {}
   for line in (source .. "\n"):gmatch("([^\n]*)\n") do
     table.insert(raw_lines, line)
@@ -714,14 +1158,24 @@ function M.render(source, max_width)
   end
 
   if first:match("^flowchart") or first:match("^graph") then
-    return render_flowchart(raw_lines, max_width or 140)
+    local lines, spans = render_flowchart(raw_lines, max_width or 140)
+    return { lines = lines, spans = spans or {} }
   elseif first:match("^statediagram") then
-    return render_state_diagram(raw_lines)
+    return { lines = render_state_diagram(raw_lines), spans = {} }
   elseif first:match("^sequencediagram") then
-    return render_sequence_diagram(raw_lines)
+    local lines, spans = render_sequence_diagram(raw_lines)
+    return { lines = lines, spans = spans or {} }
   end
 
-  return draw_frame("Mermaid", raw_lines)
+  return { lines = draw_frame("Mermaid", raw_lines), spans = {} }
+end
+
+---Render any Mermaid diagram source into crisp Unicode box-drawing lines.
+---@param source string
+---@param max_width? integer
+---@return string[]
+function M.render(source, max_width)
+  return M.render_rich(source, max_width).lines
 end
 
 return M
