@@ -108,4 +108,53 @@ describe("providers (mermaid + extensible math)", function()
     assert_true(ok_wait, "all 3 queued jobs should finish")
     assert_eq(callback_err, nil, "queued job must not hit E5560 fast-event error")
   end)
+
+  it("toggles between diagram preview and raw code on cursor enter/leave", function()
+    local config = require("markflow.config")
+    local state = require("markflow.state")
+    local manager = require("markflow.graphics.manager")
+
+    config.setup({
+      providers = {
+        mermaid = { enabled = true, conceal_source = true, hide_on_cursor = true },
+      },
+    })
+
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+      "intro",
+      "```mermaid",
+      "flowchart TD",
+      "  A --> B",
+      "```",
+      "outro",
+    })
+
+    local st = state.get_buf(buf)
+    local vl = { { { "  " }, { "X", "Normal" } } }
+    st.placements["mermaid:1"] = {
+      image_id = 100,
+      hash = "abc",
+      virt_lines = vl,
+      anchor_row = 1,
+      start_row = 1,
+      end_row = 4,
+      visible = true,
+      concealed = true,
+    }
+
+    -- Cursor enters mermaid block (row 1) -> hide diagram, reveal raw code
+    manager.update_cursor(buf, 1)
+    assert_eq(st.placements["mermaid:1"].visible, false)
+    assert_eq(st.placements["mermaid:1"].concealed, false)
+
+    -- Cursor leaves mermaid block (row 0) -> show diagram, conceal raw code
+    manager.update_cursor(buf, 0)
+    assert_eq(st.placements["mermaid:1"].visible, true)
+    assert_eq(st.placements["mermaid:1"].concealed, true)
+    assert_true(st.placements["mermaid:1"].extmark_id ~= nil)
+
+    vim.api.nvim_buf_delete(buf, { force = true })
+    state.clear_buf(buf)
+  end)
 end)

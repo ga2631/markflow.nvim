@@ -127,8 +127,8 @@ M.defaults = {
       background = "transparent",
       scale = 2,
       debounce_ms = 500,
-      hide_on_cursor = false,
-      conceal_source = false, -- keep mermaid source visible above inline diagram (set true to collapse)
+      hide_on_cursor = true, -- switch from diagram preview to raw code when cursor enters block
+      conceal_source = true, -- show diagram by default; reveal raw mermaid code on cursor enter
       extra_args = {},
     },
     math = {
