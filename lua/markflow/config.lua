@@ -21,7 +21,10 @@ M.defaults = {
   win_options = {
     conceallevel = { default = 0, rendered = 2 },
     concealcursor = { default = "", rendered = "" },
+    list = { default = true, rendered = false },
   },
+
+  disable_indent_guides = true, -- disable snacks.indent / mini.indentscope / ibl in markdown buffers
 
   heading = {
     enabled = true,
@@ -108,10 +111,10 @@ M.defaults = {
   graphics = {
     enabled = true,
     protocol = "kitty", -- "kitty" (native Ghostty/Kitty Unicode Placeholders U=1)
-    max_width_ratio = 0.9, -- fraction of window width
-    max_height_ratio = 0.70, -- fraction of window height
-    max_cols = 120,
-    max_rows = 36,
+    max_width_ratio = 0.96, -- fraction of window width
+    max_height_ratio = 0.88, -- fraction of window height (fit entire diagram in view)
+    max_cols = 160,
+    max_rows = 80,
     fallback_cell_px = { width = 9, height = 18 },
     max_concurrent_jobs = 2,
     viewport_margin = 40,
@@ -126,6 +129,9 @@ M.defaults = {
       theme = "dark", -- "dark" | "default" | "forest" | "neutral"
       background = "transparent",
       scale = 2,
+      width = 1400,
+      font_size = "18px",
+      padding = 8,
       debounce_ms = 500,
       hide_on_cursor = true, -- switch from diagram preview to raw code when cursor enters block
       conceal_source = true, -- show diagram by default; reveal raw mermaid code on cursor enter

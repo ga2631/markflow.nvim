@@ -139,6 +139,13 @@ function M.attach(bufnr)
   end
   st.attached = true
 
+  -- Disable vertical indent guides (snacks.indent, mini.indentscope, ibl) in markdown buffers
+  if config.get().disable_indent_guides then
+    vim.b[bufnr].snacks_indent = false
+    vim.b[bufnr].miniindentscope_disable = true
+    vim.b[bufnr].ibl_enabled = false
+  end
+
   local group = vim.api.nvim_create_augroup("markflow_buf_" .. bufnr, { clear = true })
   local debounce = config.get().debounce_ms or 80
 

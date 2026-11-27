@@ -69,6 +69,9 @@ function M.fingerprint(opts)
     tostring(opts.theme or "dark"),
     tostring(opts.background or "transparent"),
     tostring(opts.scale or 2),
+    tostring(opts.width or 1400),
+    tostring(opts.font_size or "18px"),
+    tostring(opts.padding or 8),
     table.concat(opts.extra_args or {}, ","),
   }, ";")
 end
@@ -86,6 +89,7 @@ function M.render_async(block, out_png, opts, cb)
   end
 
   local tmp_in = vim.fn.tempname() .. ".mmd"
+  local tmp_cfg = vim.fn.tempname() .. ".json"
   local tmp_out = out_png .. ".tmp.png"
 
   local fd, open_err = uv.fs_open(tmp_in, "w", 384)
@@ -95,6 +99,33 @@ function M.render_async(block, out_png, opts, cb)
   end
   uv.fs_write(fd, block.source, -1)
   uv.fs_close(fd)
+
+  local pad = opts.padding or 8
+  local mermaid_cfg = vim.json.encode({
+    theme = opts.theme or "dark",
+    themeVariables = {
+      fontSize = opts.font_size or "18px",
+      fontFamily = "sans-serif",
+    },
+    flowchart = {
+      useMaxWidth = true,
+      htmlLabels = true,
+      padding = pad,
+      nodeSpacing = 28,
+      rankSpacing = 32,
+    },
+    sequence = {
+      useMaxWidth = true,
+    },
+    state = {
+      padding = pad,
+    },
+  })
+  local cfd = uv.fs_open(tmp_cfg, "w", 384)
+  if cfd then
+    uv.fs_write(cfd, mermaid_cfg, -1)
+    uv.fs_close(cfd)
+  end
 
   local args = {
     cmd,
@@ -108,6 +139,10 @@ function M.render_async(block, out_png, opts, cb)
     opts.background or "transparent",
     "-s",
     tostring(opts.scale or 2),
+    "-w",
+    tostring(opts.width or 1400),
+    "-c",
+    tmp_cfg,
   }
   for _, extra in ipairs(opts.extra_args or {}) do
     table.insert(args, extra)
@@ -115,6 +150,7 @@ function M.render_async(block, out_png, opts, cb)
 
   vim.system(args, { text = true }, function(res)
     pcall(uv.fs_unlink, tmp_in)
+    pcall(uv.fs_unlink, tmp_cfg)
     if res.code ~= 0 then
       pcall(uv.fs_unlink, tmp_out)
       local msg = vim.trim((res.stderr or res.stdout or ""):gsub("\n+", " "))
