@@ -128,6 +128,7 @@ M.defaults = {
       scale = 2,
       debounce_ms = 500,
       hide_on_cursor = false,
+      conceal_source = true, -- collapse raw mermaid code when cursor is outside block
       extra_args = {},
     },
     math = {

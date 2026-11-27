@@ -35,6 +35,15 @@ function M.setup(user_opts)
     end,
   })
 
+  vim.api.nvim_create_autocmd("UIEnter", {
+    group = group,
+    callback = function()
+      vim.schedule(function()
+        M.refresh()
+      end)
+    end,
+  })
+
   vim.api.nvim_create_autocmd("VimLeavePre", {
     group = group,
     callback = function()

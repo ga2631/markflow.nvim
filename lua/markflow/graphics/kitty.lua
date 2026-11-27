@@ -65,6 +65,7 @@ function M.encode_delete(image_id)
 end
 
 ---Send raw escape sequence to the host terminal (prefers Neovim 0.12 nvim_ui_send).
+---Returns false if no UI is attached yet (e.g., during early startup before UIEnter).
 ---@param seq string
 ---@return boolean
 function M.write(seq)
@@ -72,6 +73,9 @@ function M.write(seq)
   local wire = M.wrap_tmux(seq, caps.tmux)
 
   if vim.api.nvim_ui_send then
+    if #vim.api.nvim_list_uis() == 0 then
+      return false
+    end
     local ok = pcall(vim.api.nvim_ui_send, wire)
     if ok then
       return true

@@ -157,6 +157,7 @@ function M.attach(bufnr)
       local _, row = resolve_win_context(bufnr)
       if row ~= st.last_cursor_row then
         M.render(bufnr, false)
+        graphics.update_cursor(bufnr, row)
       end
     end,
   })

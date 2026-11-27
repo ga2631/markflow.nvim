@@ -60,7 +60,37 @@ local function set_status_extmark(bufnr, row, text, hl_group, existing_id)
   })
 end
 
-local function place_png(bufnr, block_key, block, hash_key, png_path, win)
+local function clear_conceal(bufnr, prev)
+  if prev and prev.conceal_extmark_id and vim.api.nvim_buf_is_valid(bufnr) then
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, prev.conceal_extmark_id)
+    prev.conceal_extmark_id = nil
+  end
+end
+
+local function apply_source_conceal(bufnr, block, should_conceal, existing_id)
+  if not should_conceal or vim.fn.has("nvim-0.11.4") ~= 1 then
+    if existing_id and vim.api.nvim_buf_is_valid(bufnr) then
+      pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, existing_id)
+    end
+    return nil
+  end
+  if block.end_row <= block.start_row then
+    return nil
+  end
+  local line_count = vim.api.nvim_buf_line_count(bufnr)
+  local end_r = math.min(block.end_row - 1, line_count - 1)
+  if end_r < block.start_row then
+    return nil
+  end
+  return vim.api.nvim_buf_set_extmark(bufnr, state.ns_graphics, block.start_row, 0, {
+    id = existing_id,
+    end_row = end_r,
+    conceal_lines = "",
+    priority = 135,
+  })
+end
+
+local function place_png(bufnr, block_key, block, hash_key, png_path, win, should_conceal)
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return
   end
@@ -70,6 +100,7 @@ local function place_png(bufnr, block_key, block, hash_key, png_path, win)
     cache.invalidate(png_path)
     local st = state.get_buf(bufnr)
     local prev = st.placements[block_key]
+    clear_conceal(bufnr, prev)
     local ext_id = set_status_extmark(
       bufnr,
       block.end_row,
@@ -92,9 +123,13 @@ local function place_png(bufnr, block_key, block, hash_key, png_path, win)
   end
 
   local image_id = kitty.alloc_id()
-  kitty.transmit_file(image_id, png_path, cols, rows)
+  local sent = kitty.transmit_file(image_id, png_path, cols, rows, 1)
+  if not sent then
+    -- UI not attached yet (early startup); wait for UIEnter refresh
+    return
+  end
 
-  local virt_lines = kitty.build_virt_lines(image_id, cols, rows, 2)
+  local virt_lines = kitty.build_virt_lines(image_id, cols, rows, 2, 1)
   local line_count = vim.api.nvim_buf_line_count(bufnr)
   local safe_row = math.min(block.end_row, math.max(0, line_count - 1))
 
@@ -105,21 +140,59 @@ local function place_png(bufnr, block_key, block, hash_key, png_path, win)
     priority = 130,
   })
 
+  local conceal_id = apply_source_conceal(
+    bufnr,
+    block,
+    should_conceal,
+    prev and prev.conceal_extmark_id or nil
+  )
+
   st.placements[block_key] = {
     image_id = image_id,
     hash = hash_key,
     extmark_id = ext_id,
+    conceal_extmark_id = conceal_id,
     start_row = block.start_row,
     end_row = safe_row,
     cols = cols,
     rows = rows,
+    win_w = win_w,
+    win_h = win_h,
+    concealed = should_conceal,
   }
+end
+
+---Toggle raw source concealment when cursor enters/leaves rendered graphic blocks.
+---@param bufnr integer
+---@param cursor_row integer
+function M.update_cursor(bufnr, cursor_row)
+  local st = state.buffers[bufnr]
+  if not st or not st.placements then
+    return
+  end
+  for key, p in pairs(st.placements) do
+    local provider_name = key:match("^([^:]+):")
+    local pcfg = config.get().providers[provider_name] or {}
+    if p.image_id and pcfg.conceal_source then
+      local cursor_inside = cursor_row >= p.start_row and cursor_row <= p.end_row
+      local should_conceal = not cursor_inside
+      if should_conceal ~= p.concealed then
+        p.conceal_extmark_id = apply_source_conceal(
+          bufnr,
+          { start_row = p.start_row, end_row = p.end_row },
+          should_conceal,
+          p.conceal_extmark_id
+        )
+        p.concealed = should_conceal
+      end
+    end
+  end
 end
 
 ---Render all graphic blocks detected by enabled providers for a buffer.
 ---@param bufnr integer
 ---@param win integer
----@param providers MdRenderProvider[]
+---@param providers MarkFlowProvider[]
 ---@param lines string[]
 ---@param cursor_row integer
 function M.render_buffer(bufnr, win, providers, lines, cursor_row)
@@ -134,6 +207,9 @@ function M.render_buffer(bufnr, win, providers, lines, cursor_row)
     return
   end
 
+  local win_w = (win and vim.api.nvim_win_is_valid(win)) and vim.api.nvim_win_get_width(win) or 100
+  local win_h = (win and vim.api.nvim_win_is_valid(win)) and vim.api.nvim_win_get_height(win) or 40
+
   local st = state.get_buf(bufnr)
   local seen_keys = {}
 
@@ -146,19 +222,32 @@ function M.render_buffer(bufnr, win, providers, lines, cursor_row)
       for idx, block in ipairs(blocks) do
         block.provider = provider.name
         local block_key = string.format("%s:%d", provider.name, idx)
-        local hide = pcfg.hide_on_cursor and cursor_row >= block.start_row and cursor_row <= block.end_row
+        local cursor_inside = cursor_row >= block.start_row and cursor_row <= block.end_row
+        local hide = pcfg.hide_on_cursor and cursor_inside
+        local should_conceal = (pcfg.conceal_source == true) and not cursor_inside
 
         if not hide then
           seen_keys[block_key] = true
           local hash_key = cache.hash(provider.name, fp, block.source)
           local prev = st.placements[block_key]
 
-          if prev and prev.hash == hash_key and prev.end_row == block.end_row and prev.image_id then
-            -- Already rendered at the exact same location with the exact same content hash
+          if
+            prev
+            and prev.hash == hash_key
+            and prev.end_row == block.end_row
+            and prev.image_id
+            and prev.win_w == win_w
+            and prev.win_h == win_h
+          then
+            -- Already rendered at same location & window size; only sync conceal state
+            if should_conceal ~= prev.concealed then
+              prev.conceal_extmark_id = apply_source_conceal(bufnr, block, should_conceal, prev.conceal_extmark_id)
+              prev.concealed = should_conceal
+            end
           else
             local png_path = cache.path_for(provider.name, hash_key)
             if cache.exists(png_path) then
-              place_png(bufnr, block_key, block, hash_key, png_path, win)
+              place_png(bufnr, block_key, block, hash_key, png_path, win, should_conceal)
             else
               -- Show rendering indicator while async job runs
               local ext_id = set_status_extmark(
@@ -172,6 +261,7 @@ function M.render_buffer(bufnr, win, providers, lines, cursor_row)
                 image_id = prev and prev.image_id or nil,
                 hash = hash_key,
                 extmark_id = ext_id,
+                conceal_extmark_id = prev and prev.conceal_extmark_id or nil,
                 start_row = block.start_row,
                 end_row = block.end_row,
               }
@@ -187,10 +277,11 @@ function M.render_buffer(bufnr, win, providers, lines, cursor_row)
                     return
                   end
                   if ok and out_path then
-                    place_png(bufnr, block_key, block, hash_key, out_path, win)
+                    place_png(bufnr, block_key, block, hash_key, out_path, win, should_conceal)
                     cache.prune()
                   else
                     local cur_prev = cur_st.placements[block_key]
+                    clear_conceal(bufnr, cur_prev)
                     set_status_extmark(
                       bufnr,
                       block.end_row,
@@ -229,6 +320,7 @@ function M.render_buffer(bufnr, win, providers, lines, cursor_row)
       if p.extmark_id and vim.api.nvim_buf_is_valid(bufnr) then
         pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, p.extmark_id)
       end
+      clear_conceal(bufnr, p)
       st.placements[key] = nil
     end
   end
