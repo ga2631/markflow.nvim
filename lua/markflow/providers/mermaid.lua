@@ -164,7 +164,10 @@ function M.install()
     function(res)
       vim.schedule(function()
         if res.code == 0 then
-          vim.notify("MarkFlow: @mermaid-js/mermaid-cli installed successfully!", vim.log.levels.INFO)
+          vim.notify("MarkFlow: @mermaid-js/mermaid-cli installed successfully! Refreshing diagrams...", vim.log.levels.INFO)
+          pcall(function()
+            require("markflow").refresh()
+          end)
         else
           vim.notify(
             "MarkFlowInstall failed: " .. vim.trim(res.stderr or res.stdout or ("exit " .. res.code)),

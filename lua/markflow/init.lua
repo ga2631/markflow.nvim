@@ -84,10 +84,25 @@ function M.toggle()
   end
 end
 
-function M.refresh()
-  local bufnr = vim.api.nvim_get_current_buf()
-  graphics.clear_buffer(bufnr)
-  engine.render(bufnr, true)
+function M.refresh(bufnr)
+  if bufnr then
+    graphics.clear_buffer(bufnr)
+    engine.render(bufnr, true)
+    return
+  end
+  local cur = vim.api.nvim_get_current_buf()
+  local refreshed = false
+  for b in pairs(state.buffers) do
+    if vim.api.nvim_buf_is_valid(b) then
+      graphics.clear_buffer(b)
+      engine.render(b, true)
+      refreshed = true
+    end
+  end
+  if not refreshed and vim.api.nvim_buf_is_valid(cur) then
+    graphics.clear_buffer(cur)
+    engine.render(cur, true)
+  end
 end
 
 return M

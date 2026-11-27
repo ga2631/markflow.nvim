@@ -48,7 +48,9 @@ function M.wrap_tmux(seq, is_tmux)
   return "\27Ptmux;" .. seq:gsub("\27", "\27\27") .. "\27\\"
 end
 
----Build Kitty APC transmit + Unicode virtual placement sequence (t=f, f=100, U=1).
+---Build Kitty APC transmit + Unicode virtual placement sequence (two-step a=t + a=p, U=1).
+---Note: `p` (placement ID) is intentionally omitted so it defaults to 0, matching
+---placeholder cells that encode image_id in `fg` without requiring underline `sp`.
 ---@param image_id integer
 ---@param png_path string
 ---@param cols integer
@@ -56,8 +58,9 @@ end
 ---@return string
 function M.encode_transmit_file(image_id, png_path, cols, rows)
   local payload = vim.base64.encode(png_path)
-  local ctrl = string.format("a=T,f=100,t=f,i=%d,p=1,U=1,c=%d,r=%d,q=2", image_id, cols, rows)
-  return "\27_G" .. ctrl .. ";" .. payload .. "\27\\"
+  local transmit = string.format("\27_Ga=t,f=100,t=f,i=%d,q=2;%s\27\\", image_id, payload)
+  local place = string.format("\27_Ga=p,i=%d,U=1,c=%d,r=%d,q=2\27\\", image_id, cols, rows)
+  return transmit .. place
 end
 
 ---Build Kitty APC delete image sequence.

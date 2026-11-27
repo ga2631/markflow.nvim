@@ -2,10 +2,13 @@ local kitty = require("markflow.graphics.kitty")
 local terminal = require("markflow.graphics.terminal")
 
 describe("graphics.kitty", function()
-  it("encodes t=f U=1 transmit sequence with base64 file path", function()
+  it("encodes two-step a=t + a=p U=1 transmit sequence with base64 file path and no p=1", function()
     local seq = kitty.encode_transmit_file(65537, "/tmp/test.png", 40, 12)
     local expected_b64 = vim.base64.encode("/tmp/test.png")
-    assert_eq(seq, "\27_Ga=T,f=100,t=f,i=65537,p=1,U=1,c=40,r=12,q=2;" .. expected_b64 .. "\27\\")
+    local expected = "\27_Ga=t,f=100,t=f,i=65537,q=2;"
+      .. expected_b64
+      .. "\27\\\27_Ga=p,i=65537,U=1,c=40,r=12,q=2\27\\"
+    assert_eq(seq, expected)
   end)
 
   it("encodes delete image sequence", function()
