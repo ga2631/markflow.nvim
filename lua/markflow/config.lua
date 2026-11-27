@@ -109,9 +109,9 @@ M.defaults = {
     enabled = true,
     protocol = "kitty", -- "kitty" (native Ghostty/Kitty Unicode Placeholders U=1)
     max_width_ratio = 0.9, -- fraction of window width
-    max_height_ratio = 0.55, -- fraction of window height
+    max_height_ratio = 0.70, -- fraction of window height
     max_cols = 120,
-    max_rows = 30,
+    max_rows = 36,
     fallback_cell_px = { width = 9, height = 18 },
     max_concurrent_jobs = 2,
     viewport_margin = 40,

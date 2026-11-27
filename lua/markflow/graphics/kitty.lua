@@ -42,18 +42,19 @@ function M.wrap_tmux(seq, is_tmux)
   return "\27Ptmux;" .. seq:gsub("\27", "\27\27") .. "\27\\"
 end
 
----Build Kitty APC transmit + Unicode virtual placement sequence (two-step a=t + a=p, U=1, C=1).
+---Build Kitty APC transmit + Unicode virtual placement sequence (a=t + a=p, U=1, C=1).
+---`p` (placement ID) is intentionally omitted (= 0) because Neovim's TUI does not emit
+---SGR 58 (underline color `sp`) unless underline is active; with p=0 Ghostty matches
+---placeholder cells solely by 24-bit `fg` (image_id) + row/col diacritics.
 ---@param image_id integer
 ---@param png_path string
 ---@param cols integer
 ---@param rows integer
----@param placement_id? integer
 ---@return string
-function M.encode_transmit_file(image_id, png_path, cols, rows, placement_id)
-  local pid = placement_id or 1
+function M.encode_transmit_file(image_id, png_path, cols, rows)
   local payload = vim.base64.encode(png_path)
-  local transmit = string.format("\27_Gf=100,t=f,i=%d,q=2;%s\27\\", image_id, payload)
-  local place = string.format("\27_Ga=p,U=1,i=%d,p=%d,C=1,c=%d,r=%d,q=2\27\\", image_id, pid, cols, rows)
+  local transmit = string.format("\27_Ga=t,f=100,t=f,i=%d,q=2;%s\27\\", image_id, payload)
+  local place = string.format("\27_Ga=p,U=1,i=%d,C=1,c=%d,r=%d,q=2\27\\", image_id, cols, rows)
   return transmit .. place
 end
 
@@ -93,16 +94,13 @@ function M.write(seq)
   return false
 end
 
----Ensure highlight group encoding image_id in `fg` and placement_id in `sp` (underline color).
+---Ensure highlight group encoding 24-bit image_id in `fg` (placement_id defaults to 0).
 ---@param image_id integer
----@param placement_id? integer
 ---@return string hl_group
-function M.ensure_hl(image_id, placement_id)
-  local pid = placement_id or 1
-  local group = string.format("MarkFlowKittyImg_%d_%d", image_id, pid)
+function M.ensure_hl(image_id)
+  local group = string.format("MarkFlowKittyImg_%d", image_id)
   vim.api.nvim_set_hl(0, group, {
     fg = image_id,
-    sp = pid,
     bg = "NONE",
     nocombine = true,
   })
@@ -115,10 +113,9 @@ end
 ---@param cols integer
 ---@param rows integer
 ---@param left_pad? integer
----@param placement_id? integer
 ---@return table[] virt_lines
-function M.build_virt_lines(image_id, cols, rows, left_pad, placement_id)
-  local hl = M.ensure_hl(image_id, placement_id)
+function M.build_virt_lines(image_id, cols, rows, left_pad)
+  local hl = M.ensure_hl(image_id)
   local pad = (left_pad and left_pad > 0) and string.rep(" ", left_pad) or ""
   local max_rows = math.min(rows, M.MAX_GRID)
   local max_cols = math.min(cols, M.MAX_GRID)
@@ -145,13 +142,14 @@ end
 ---@param png_path string
 ---@param cols integer
 ---@param rows integer
----@param placement_id? integer
 ---@return boolean
-function M.transmit_file(image_id, png_path, cols, rows, placement_id)
+function M.transmit_file(image_id, png_path, cols, rows)
   local c = math.min(cols, M.MAX_GRID)
   local r = math.min(rows, M.MAX_GRID)
-  local seq = M.encode_transmit_file(image_id, png_path, c, r, placement_id)
-  return M.write(seq)
+  local payload = vim.base64.encode(png_path)
+  local transmit = string.format("\27_Ga=t,f=100,t=f,i=%d,q=2;%s\27\\", image_id, payload)
+  local place = string.format("\27_Ga=p,U=1,i=%d,C=1,c=%d,r=%d,q=2\27\\", image_id, c, r)
+  return M.write(transmit) and M.write(place)
 end
 
 ---@param image_id integer
