@@ -74,15 +74,16 @@ local function apply_source_conceal(bufnr, block, should_conceal, existing_id)
     end
     return nil
   end
-  if block.end_row <= block.start_row then
+  if block.end_row <= block.start_row + 1 then
     return nil
   end
   local line_count = vim.api.nvim_buf_line_count(bufnr)
+  local start_r = block.start_row + 1
   local end_r = math.min(block.end_row - 1, line_count - 1)
-  if end_r < block.start_row then
+  if end_r < start_r then
     return nil
   end
-  return vim.api.nvim_buf_set_extmark(bufnr, state.ns_graphics, block.start_row, 0, {
+  return vim.api.nvim_buf_set_extmark(bufnr, state.ns_graphics, start_r, 0, {
     id = existing_id,
     end_row = end_r,
     conceal_lines = "",

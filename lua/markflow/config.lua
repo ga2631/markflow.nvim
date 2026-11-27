@@ -128,7 +128,7 @@ M.defaults = {
       scale = 2,
       debounce_ms = 500,
       hide_on_cursor = false,
-      conceal_source = true, -- collapse raw mermaid code when cursor is outside block
+      conceal_source = false, -- keep mermaid source visible above inline diagram (set true to collapse)
       extra_args = {},
     },
     math = {
