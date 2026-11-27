@@ -69,45 +69,56 @@ function M.render(bufnr, ns, lines, blocks, code_rows, cursor_row, opts, win_wid
   local lang_pad = string.rep(" ", ccfg.language_pad or 1)
 
   -- 1. Fenced code blocks
+  local replace_mermaid = opts.graphics
+    and opts.graphics.enabled
+    and opts.providers
+    and opts.providers.mermaid
+    and opts.providers.mermaid.enabled
+    and opts.providers.mermaid.conceal_source
+
   for _, block in ipairs(blocks) do
-    for row = block.start_row, block.end_row do
-      local is_cursor = anti.enabled and row >= (cursor_row - anti.above) and row <= (cursor_row + anti.below)
+    local cursor_in_block = cursor_row >= block.start_row and cursor_row <= block.end_row
+    local skip_for_diagram = replace_mermaid and block.lang:lower() == "mermaid" and not cursor_in_block
+    if not skip_for_diagram then
+      for row = block.start_row, block.end_row do
+        local is_cursor = anti.enabled and row >= (cursor_row - anti.above) and row <= (cursor_row + anti.below)
 
-      -- Unified code background across header + body + footer
-      if not is_cursor or anti.ignore.code_background then
-        vim.api.nvim_buf_set_extmark(bufnr, ns, row, 0, {
-          line_hl_group = "MarkFlowCode",
-          priority = 100,
-        })
-      end
-
-      if not is_cursor then
-        if row == block.start_row then
-          local label = block.lang ~= "" and (lang_pad .. block.lang .. " ") or ""
-          local border_len = math.max(0, width - vim.fn.strdisplaywidth(label))
-          local virt = {}
-          if label ~= "" then
-            table.insert(virt, { label, "MarkFlowCodeLanguage" })
-          end
-          if ccfg.border == "thin" and border_len > 0 then
-            table.insert(virt, { string.rep("─", border_len), "MarkFlowCodeBorder" })
-          end
+        -- Unified code background across header + body + footer
+        if not is_cursor or anti.ignore.code_background then
           vim.api.nvim_buf_set_extmark(bufnr, ns, row, 0, {
-            end_col = #(lines[row + 1] or ""),
-            conceal = "",
-            virt_text = virt,
-            virt_text_pos = "overlay",
-            priority = 120,
+            line_hl_group = "MarkFlowCode",
+            priority = 100,
           })
-        elseif row == block.end_row then
-          if ccfg.border == "thin" then
+        end
+
+        if not is_cursor then
+          if row == block.start_row then
+            local label = block.lang ~= "" and (lang_pad .. block.lang .. " ") or ""
+            local border_len = math.max(0, width - vim.fn.strdisplaywidth(label))
+            local virt = {}
+            if label ~= "" then
+              table.insert(virt, { label, "MarkFlowCodeLanguage" })
+            end
+            if ccfg.border == "thin" and border_len > 0 then
+              table.insert(virt, { string.rep("─", border_len), "MarkFlowCodeBorder" })
+            end
             vim.api.nvim_buf_set_extmark(bufnr, ns, row, 0, {
               end_col = #(lines[row + 1] or ""),
               conceal = "",
-              virt_text = { { string.rep("─", width), "MarkFlowCodeBorder" } },
+              virt_text = virt,
               virt_text_pos = "overlay",
               priority = 120,
             })
+          elseif row == block.end_row then
+            if ccfg.border == "thin" then
+              vim.api.nvim_buf_set_extmark(bufnr, ns, row, 0, {
+                end_col = #(lines[row + 1] or ""),
+                conceal = "",
+                virt_text = { { string.rep("─", width), "MarkFlowCodeBorder" } },
+                virt_text_pos = "overlay",
+                priority = 120,
+              })
+            end
           end
         end
       end

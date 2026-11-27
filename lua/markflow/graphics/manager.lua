@@ -60,55 +60,107 @@ local function set_status_extmark(bufnr, row, text, hl_group, existing_id)
   })
 end
 
-local function clear_conceal(bufnr, prev)
-  if prev and prev.conceal_extmark_id and vim.api.nvim_buf_is_valid(bufnr) then
-    pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, prev.conceal_extmark_id)
-    prev.conceal_extmark_id = nil
+local function clear_placement_extmarks(bufnr, p)
+  if not p or not vim.api.nvim_buf_is_valid(bufnr) then
+    return
   end
-end
-
-local function apply_source_conceal(bufnr, block, should_conceal, existing_id)
-  if not should_conceal or vim.fn.has("nvim-0.11.4") ~= 1 then
-    if existing_id and vim.api.nvim_buf_is_valid(bufnr) then
-      pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, existing_id)
+  if p.extmark_ids then
+    for _, eid in ipairs(p.extmark_ids) do
+      pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, eid)
     end
-    return nil
+    p.extmark_ids = {}
   end
-  if block.end_row <= block.start_row then
-    return nil
+  if p.extmark_id then
+    pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, p.extmark_id)
+    p.extmark_id = nil
   end
-  local line_count = vim.api.nvim_buf_line_count(bufnr)
-  local start_r = block.start_row + 1
-  local end_r = math.min(block.end_row, line_count - 1)
-  if end_r < start_r then
-    return nil
-  end
-  return vim.api.nvim_buf_set_extmark(bufnr, state.ns_graphics, start_r, 0, {
-    id = existing_id,
-    end_row = end_r,
-    conceal_lines = "",
-    priority = 135,
-  })
 end
 
-local function apply_diagram_extmark(bufnr, anchor_row, virt_lines, visible, existing_id)
-  if not visible then
-    if existing_id and vim.api.nvim_buf_is_valid(bufnr) then
-      pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, existing_id)
+---Render diagram extmarks:
+--- - When `replace_source` is true: overlay diagram rows directly onto the block's buffer lines
+---   (`start_row .. end_row`), put overflow diagram rows in `virt_lines` below `end_row`, and
+---   conceal only leftover trailing code lines (if code is taller than diagram). This avoids
+---   Neovim's `conceal_lines` + adjacent `virt_lines` bug completely.
+--- - When `replace_source` is false: attach all diagram rows as `virt_lines` below `end_row`.
+---@param bufnr integer
+---@param block { start_row: integer, end_row: integer }
+---@param virt_lines table[]
+---@param visible boolean
+---@param replace_source boolean
+---@param prev_ids? integer[]
+---@return integer[] extmark_ids
+local function apply_diagram_extmarks(bufnr, block, virt_lines, visible, replace_source, prev_ids)
+  if prev_ids and vim.api.nvim_buf_is_valid(bufnr) then
+    for _, eid in ipairs(prev_ids) do
+      pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, eid)
     end
-    return nil
   end
+
+  if not visible or not vim.api.nvim_buf_is_valid(bufnr) then
+    return {}
+  end
+
   local line_count = vim.api.nvim_buf_line_count(bufnr)
-  local safe_row = math.min(anchor_row, math.max(0, line_count - 1))
-  return vim.api.nvim_buf_set_extmark(bufnr, state.ns_graphics, safe_row, 0, {
-    id = existing_id,
-    virt_lines = virt_lines,
-    virt_lines_above = false,
-    priority = 130,
-  })
+  local ids = {}
+
+  if not replace_source then
+    local safe_row = math.min(block.end_row, math.max(0, line_count - 1))
+    local eid = vim.api.nvim_buf_set_extmark(bufnr, state.ns_graphics, safe_row, 0, {
+      virt_lines = virt_lines,
+      virt_lines_above = false,
+      priority = 140,
+    })
+    table.insert(ids, eid)
+    return ids
+  end
+
+  -- Replace mode: overlay diagram rows directly onto block lines
+  local start_r = math.max(0, block.start_row)
+  local end_r = math.min(block.end_row, math.max(0, line_count - 1))
+  local block_lines = end_r - start_r + 1
+  local img_rows = #virt_lines
+  local overlay_count = math.min(block_lines, img_rows)
+
+  for i = 0, overlay_count - 1 do
+    local r = start_r + i
+    local line_text = vim.api.nvim_buf_get_lines(bufnr, r, r + 1, false)[1] or ""
+    local eid = vim.api.nvim_buf_set_extmark(bufnr, state.ns_graphics, r, 0, {
+      end_col = #line_text,
+      conceal = "",
+      virt_text = virt_lines[i + 1],
+      virt_text_pos = "inline",
+      virt_text_hide = false,
+      priority = 140,
+    })
+    table.insert(ids, eid)
+  end
+
+  -- If diagram is taller than code block, append remaining rows as virt_lines below end_r
+  if img_rows > overlay_count then
+    local overflow = {}
+    for i = overlay_count + 1, img_rows do
+      table.insert(overflow, virt_lines[i])
+    end
+    local eid = vim.api.nvim_buf_set_extmark(bufnr, state.ns_graphics, end_r, 0, {
+      virt_lines = overflow,
+      virt_lines_above = false,
+      priority = 140,
+    })
+    table.insert(ids, eid)
+  elseif block_lines > overlay_count and vim.fn.has("nvim-0.11.4") == 1 then
+    -- Code block is taller than diagram: conceal only the leftover trailing code lines
+    local eid = vim.api.nvim_buf_set_extmark(bufnr, state.ns_graphics, start_r + overlay_count, 0, {
+      end_row = end_r,
+      conceal_lines = "",
+      priority = 140,
+    })
+    table.insert(ids, eid)
+  end
+
+  return ids
 end
 
-local function place_png(bufnr, block_key, block, hash_key, png_path, win, should_conceal, show_diagram, anchor_row)
+local function place_png(bufnr, block_key, block, hash_key, png_path, win, replace_source, show_diagram)
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return
   end
@@ -118,13 +170,13 @@ local function place_png(bufnr, block_key, block, hash_key, png_path, win, shoul
     cache.invalidate(png_path)
     local st = state.get_buf(bufnr)
     local prev = st.placements[block_key]
-    clear_conceal(bufnr, prev)
+    clear_placement_extmarks(bufnr, prev)
     local ext_id = set_status_extmark(
       bufnr,
       block.end_row,
       ("✖ [%s] Invalid PNG: %s"):format(block.provider, tostring(err)),
       "MarkFlowGraphicError",
-      prev and prev.extmark_id or nil
+      nil
     )
     st.placements[block_key] = { hash = hash_key, extmark_id = ext_id }
     return
@@ -148,28 +200,21 @@ local function place_png(bufnr, block_key, block, hash_key, png_path, win, shoul
   end
 
   local virt_lines = kitty.build_virt_lines(image_id, cols, rows, 2)
-  local ext_id = apply_diagram_extmark(bufnr, anchor_row, virt_lines, show_diagram, prev and prev.extmark_id or nil)
-  local conceal_id = apply_source_conceal(
-    bufnr,
-    block,
-    should_conceal,
-    prev and prev.conceal_extmark_id or nil
-  )
+  clear_placement_extmarks(bufnr, prev)
+  local extmark_ids = apply_diagram_extmarks(bufnr, block, virt_lines, show_diagram, replace_source, nil)
 
   st.placements[block_key] = {
     image_id = image_id,
     hash = hash_key,
-    extmark_id = ext_id,
-    conceal_extmark_id = conceal_id,
+    extmark_ids = extmark_ids,
     virt_lines = virt_lines,
-    anchor_row = anchor_row,
     start_row = block.start_row,
     end_row = block.end_row,
     cols = cols,
     rows = rows,
     win_w = win_w,
     win_h = win_h,
-    concealed = should_conceal,
+    concealed = replace_source and show_diagram,
     visible = show_diagram,
   }
 end
@@ -187,21 +232,21 @@ function M.update_cursor(bufnr, cursor_row)
     local pcfg = config.get().providers[provider_name] or {}
     if p.image_id and p.virt_lines then
       local cursor_inside = cursor_row >= p.start_row and cursor_row <= p.end_row
-      local should_conceal = (pcfg.conceal_source == true) and not cursor_inside
+      local replace_source = (pcfg.conceal_source == true) and not cursor_inside
       local show_diagram = not (pcfg.hide_on_cursor and cursor_inside)
+      local next_concealed = replace_source and show_diagram
 
-      if show_diagram ~= p.visible then
-        p.extmark_id = apply_diagram_extmark(bufnr, p.anchor_row, p.virt_lines, show_diagram, p.extmark_id)
-        p.visible = show_diagram
-      end
-      if should_conceal ~= p.concealed then
-        p.conceal_extmark_id = apply_source_conceal(
+      if show_diagram ~= p.visible or next_concealed ~= p.concealed then
+        p.extmark_ids = apply_diagram_extmarks(
           bufnr,
           { start_row = p.start_row, end_row = p.end_row },
-          should_conceal,
-          p.conceal_extmark_id
+          p.virt_lines,
+          show_diagram,
+          replace_source,
+          p.extmark_ids
         )
-        p.concealed = should_conceal
+        p.visible = show_diagram
+        p.concealed = next_concealed
       end
     end
   end
@@ -242,8 +287,8 @@ function M.render_buffer(bufnr, win, providers, lines, cursor_row)
         local block_key = string.format("%s:%d", provider.name, idx)
         local cursor_inside = cursor_row >= block.start_row and cursor_row <= block.end_row
         local show_diagram = not (pcfg.hide_on_cursor and cursor_inside)
-        local should_conceal = (pcfg.conceal_source == true) and not cursor_inside
-        local anchor_row = (pcfg.conceal_source == true) and block.start_row or block.end_row
+        local replace_source = (pcfg.conceal_source == true) and not cursor_inside
+        local next_concealed = replace_source and show_diagram
 
         seen_keys[block_key] = true
         local hash_key = cache.hash(provider.name, fp, block.source)
@@ -258,33 +303,37 @@ function M.render_buffer(bufnr, win, providers, lines, cursor_row)
           and prev.win_w == win_w
           and prev.win_h == win_h
         then
-          -- Already transmitted for this location & window size; only sync visibility/conceal
-          if show_diagram ~= prev.visible then
-            prev.extmark_id = apply_diagram_extmark(bufnr, anchor_row, prev.virt_lines, show_diagram, prev.extmark_id)
+          -- Already transmitted for this location & window size; only sync visibility/overlay
+          if show_diagram ~= prev.visible or next_concealed ~= prev.concealed then
+            prev.extmark_ids = apply_diagram_extmarks(
+              bufnr,
+              block,
+              prev.virt_lines,
+              show_diagram,
+              replace_source,
+              prev.extmark_ids
+            )
             prev.visible = show_diagram
-          end
-          if should_conceal ~= prev.concealed then
-            prev.conceal_extmark_id = apply_source_conceal(bufnr, block, should_conceal, prev.conceal_extmark_id)
-            prev.concealed = should_conceal
+            prev.concealed = next_concealed
           end
         else
           local png_path = cache.path_for(provider.name, hash_key)
           if cache.exists(png_path) then
-            place_png(bufnr, block_key, block, hash_key, png_path, win, should_conceal, show_diagram, anchor_row)
+            place_png(bufnr, block_key, block, hash_key, png_path, win, replace_source, show_diagram)
           else
             -- Show rendering indicator while async job runs
+            clear_placement_extmarks(bufnr, prev)
             local ext_id = set_status_extmark(
               bufnr,
-              anchor_row,
+              block.end_row,
               ("⏳ Rendering %s diagram..."):format(provider.name),
               "MarkFlowGraphicStatus",
-              prev and prev.extmark_id or nil
+              nil
             )
             st.placements[block_key] = {
               image_id = prev and prev.image_id or nil,
               hash = hash_key,
               extmark_id = ext_id,
-              conceal_extmark_id = prev and prev.conceal_extmark_id or nil,
               start_row = block.start_row,
               end_row = block.end_row,
             }
@@ -303,18 +352,18 @@ function M.render_buffer(bufnr, win, providers, lines, cursor_row)
                   local cur_row = cur_st.last_cursor_row or -1
                   local inside = cur_row >= block.start_row and cur_row <= block.end_row
                   local show = not (pcfg.hide_on_cursor and inside)
-                  local conceal = (pcfg.conceal_source == true) and not inside
-                  place_png(bufnr, block_key, block, hash_key, out_path, win, conceal, show, anchor_row)
+                  local replace = (pcfg.conceal_source == true) and not inside
+                  place_png(bufnr, block_key, block, hash_key, out_path, win, replace, show)
                   cache.prune()
                 else
                   local cur_prev = cur_st.placements[block_key]
-                  clear_conceal(bufnr, cur_prev)
+                  clear_placement_extmarks(bufnr, cur_prev)
                   set_status_extmark(
                     bufnr,
                     block.end_row,
                     ("✖ [%s] %s"):format(provider.name, tostring(err or "render failed")),
                     "MarkFlowGraphicError",
-                    cur_prev and cur_prev.extmark_id or nil
+                    nil
                   )
                 end
               end)
@@ -343,10 +392,7 @@ function M.render_buffer(bufnr, win, providers, lines, cursor_row)
       if p.image_id then
         kitty.delete(p.image_id)
       end
-      if p.extmark_id and vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.api.nvim_buf_del_extmark, bufnr, state.ns_graphics, p.extmark_id)
-      end
-      clear_conceal(bufnr, p)
+      clear_placement_extmarks(bufnr, p)
       st.placements[key] = nil
     end
   end

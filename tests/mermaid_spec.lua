@@ -152,7 +152,7 @@ describe("providers (mermaid + extensible math)", function()
     manager.update_cursor(buf, 0)
     assert_eq(st.placements["mermaid:1"].visible, true)
     assert_eq(st.placements["mermaid:1"].concealed, true)
-    assert_true(st.placements["mermaid:1"].extmark_id ~= nil)
+    assert_true(st.placements["mermaid:1"].extmark_ids and #st.placements["mermaid:1"].extmark_ids > 0)
 
     vim.api.nvim_buf_delete(buf, { force = true })
     state.clear_buf(buf)
