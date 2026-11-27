@@ -34,7 +34,7 @@ local function clean_label(raw)
   if (s:sub(1, 1) == '"' and s:sub(-1) == '"') or (s:sub(1, 1) == "'" and s:sub(-1) == "'") then
     s = s:sub(2, -2)
   end
-  s = s:gsub("<br%s*/?>", "\n")
+  s = s:gsub("<[Bb][Rr]%s*/?>", "\n")
   local out = {}
   for line in (s .. "\n"):gmatch("([^\n]*)\n") do
     table.insert(out, vim.trim(line))
@@ -309,11 +309,14 @@ local function render_flowchart(raw_lines, max_width)
         end
         local stem = (edge_info and edge_info.style == "dashed") and "┆" or "│"
         if edge_info and edge_info.label and edge_info.label ~= "" then
-          -- Put label cleanly on its own line between two stems (top & bottom)
+          -- Put label cleanly on its own line(s) between two stems (top & bottom), supporting <br>
+          local lbl_lines = clean_label(edge_info.label)
           table.insert(out, center_str(stem, col_w))
           arrow_rows[#out] = true
-          table.insert(out, center_str(edge_info.label, col_w))
-          arrow_rows[#out] = true
+          for _, ll in ipairs(lbl_lines) do
+            table.insert(out, center_str(ll, col_w))
+            arrow_rows[#out] = true
+          end
           table.insert(out, center_str(stem, col_w))
           arrow_rows[#out] = true
         else
@@ -762,41 +765,48 @@ end
 
 local function wrap_text(str, max_w)
   max_w = math.max(8, max_w or 28)
-  local s = vim.trim(str or "")
-  if s == "" then
+  local raw = vim.trim(str or "")
+  if raw == "" then
     return {}
   end
-  if disp_w(s) <= max_w then
-    return { s }
-  end
+  -- Honor explicit <br>, <br/>, <br /> line breaks first, then word-wrap each segment
+  local normalized = raw:gsub("<[Bb][Rr]%s*/?>", "\n")
   local out = {}
-  local cur = ""
-  for word in s:gmatch("%S+") do
-    if cur == "" then
-      if disp_w(word) <= max_w then
-        cur = word
-      else
-        -- Split overly long token by display width
-        local piece = ""
-        for _, ch in ipairs(vim.fn.split(word, "\\zs")) do
-          if disp_w(piece .. ch) > max_w and piece ~= "" then
-            table.insert(out, piece)
-            piece = ch
-          else
-            piece = piece .. ch
-          end
-        end
-        cur = piece
-      end
-    elseif disp_w(cur .. " " .. word) <= max_w then
-      cur = cur .. " " .. word
+  for segment in (normalized .. "\n"):gmatch("([^\n]*)\n") do
+    local s = vim.trim(segment)
+    if s == "" then
+      -- skip empty break segment
+    elseif disp_w(s) <= max_w then
+      table.insert(out, s)
     else
-      table.insert(out, cur)
-      cur = word
+      local cur = ""
+      for word in s:gmatch("%S+") do
+        if cur == "" then
+          if disp_w(word) <= max_w then
+            cur = word
+          else
+            local piece = ""
+            for _, ch in ipairs(vim.fn.split(word, "\\zs")) do
+              if disp_w(piece .. ch) > max_w and piece ~= "" then
+                table.insert(out, piece)
+                piece = ch
+              else
+                piece = piece .. ch
+              end
+            end
+            cur = piece
+          end
+        elseif disp_w(cur .. " " .. word) <= max_w then
+          cur = cur .. " " .. word
+        else
+          table.insert(out, cur)
+          cur = word
+        end
+      end
+      if cur ~= "" then
+        table.insert(out, cur)
+      end
     end
-  end
-  if cur ~= "" then
-    table.insert(out, cur)
   end
   return out
 end
@@ -909,11 +919,23 @@ local function render_sequence_diagram(raw_lines, max_width)
     return draw_frame("sequenceDiagram", raw_lines), {}
   end
 
-  -- 1. Compute box widths & compact inter-column gaps (capped so long messages wrap instead of scrolling)
+  -- 1. Compute box widths & heights (supporting <br> in participant names) + compact column gaps
   local n = #participants
   local box_w = {}
+  local p_lines = {}
+  local p_box_h = 1
   for i, p in ipairs(participants) do
-    box_w[i] = math.max(10, disp_w(p.label) + 4)
+    local lines_i = clean_label(p.label)
+    if #lines_i == 0 then
+      lines_i = { p.id }
+    end
+    p_lines[i] = lines_i
+    p_box_h = math.max(p_box_h, #lines_i)
+    local mw = 6
+    for _, pl in ipairs(lines_i) do
+      mw = math.max(mw, disp_w(pl))
+    end
+    box_w[i] = math.max(10, mw + 4)
   end
 
   local target_w = math.max(60, math.min(max_width or 116, 116))
@@ -1014,31 +1036,36 @@ local function render_sequence_diagram(raw_lines, max_width)
   end
 
   local function draw_pbox(top_y, connect_dir)
-    for i, p in ipairs(participants) do
+    for i = 1, n do
       local w = box_w[i]
       local left = col_x[i] - math.floor(w / 2)
       local right = left + w - 1
+      local lines_i = p_lines[i]
       set_cell(top_y, left, "╭")
       for x = left + 1, right - 1 do
         set_cell(top_y, x, (connect_dir == "up" and x == col_x[i]) and "┴" or "─")
       end
       set_cell(top_y, right, "╮")
 
-      set_cell(top_y + 1, left, "│")
-      put_text(top_y + 1, left + 2, center_str(p.label, w - 4))
-      set_cell(top_y + 1, right, "│")
-
-      set_cell(top_y + 2, left, "╰")
-      for x = left + 1, right - 1 do
-        set_cell(top_y + 2, x, (connect_dir == "down" and x == col_x[i]) and "┬" or "─")
+      for li = 1, p_box_h do
+        local ry = top_y + li
+        set_cell(ry, left, "│")
+        put_text(ry, left + 2, center_str(lines_i[li] or "", w - 4))
+        set_cell(ry, right, "│")
       end
-      set_cell(top_y + 2, right, "╯")
+
+      local bot_y = top_y + p_box_h + 1
+      set_cell(bot_y, left, "╰")
+      for x = left + 1, right - 1 do
+        set_cell(bot_y, x, (connect_dir == "down" and x == col_x[i]) and "┬" or "─")
+      end
+      set_cell(bot_y, right, "╯")
     end
   end
 
   -- 2. Render top participant boxes
   draw_pbox(1, "down")
-  local y = 4
+  local y = p_box_h + 3
   draw_lifelines(y)
   y = y + 1
 
@@ -1221,7 +1248,7 @@ local function render_sequence_diagram(raw_lines, max_width)
 
   -- 4. Bottom participant boxes
   draw_pbox(y, "up")
-  local total_h = y + 2
+  local total_h = y + p_box_h + 1
 
   -- Flatten 2D grid to lines & build cell-to-byte offset map for exact highlight spans
   local out = {}

@@ -140,4 +140,22 @@ sequenceDiagram
     assert_true(has_white_area, "expected white MarkFlowDiagramInnerArrow spans for loop area")
     assert_true(has_note_sec, "expected MarkFlowDiagramSecondary spans for note box")
   end)
+
+  it("honors <br> and <br/> line breaks in sequenceDiagram messages, notes, and participants", function()
+    local src = [[
+sequenceDiagram
+    participant C as Web<br/>Client
+    participant S as API<br>Server
+    Note over C,S: Line A<br>Line B
+    C->>S: First line<br/>Second line
+]]
+    local out = unicode.render(src, 100)
+    local joined = table.concat(out, "\n")
+    assert_true(joined:find("<br", 1, true) == nil, "raw <br> tags should be converted to newlines")
+    assert_true(joined:find("First line", 1, true) ~= nil)
+    assert_true(joined:find("Second line", 1, true) ~= nil)
+    assert_true(joined:find("Line A", 1, true) ~= nil)
+    assert_true(joined:find("Line B", 1, true) ~= nil)
+    assert_true(joined:find("Web", 1, true) ~= nil and joined:find("Client", 1, true) ~= nil)
+  end)
 end)
